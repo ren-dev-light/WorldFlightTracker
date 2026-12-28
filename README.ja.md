@@ -159,6 +159,10 @@ APIキーを設定しなくてもフライト追跡・LiveATC再生・再現ATC�
 
 ---
 
+## サポート
+
+WorldFlightTracker は広告・サブスクリプションなしの無料オープンソースアプリです。もし気に入っていただけたら、[Buy Me a Coffee](https://buymeacoffee.com/rendevlight) で応援していただけると励みになります。
+
 ## ライセンス
 
 [Apache License, Version 2.0](LICENSE) の下で公開されています。

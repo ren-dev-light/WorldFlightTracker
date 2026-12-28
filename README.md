@@ -250,6 +250,10 @@ Requirements: **JDK 21** and **Android SDK 36** (`minSdk = 26`).
 - Satellite & night-lights imagery: NASA GIBS (Suomi NPP / NOAA-21 VIIRS & Black Marble) and Esri World Imagery
 - Live ATC audio streams: [LiveATC.net](https://www.liveatc.net/) (subject to LiveATC's terms and local radio regulations)
 
+## Support
+
+WorldFlightTracker is free and open-source with no ads or subscriptions. If you find it useful, you can [buy me a coffee](https://buymeacoffee.com/rendevlight).
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
