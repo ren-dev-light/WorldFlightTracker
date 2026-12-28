@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">WorldFlightTracker</string>
+    <string name="flight_monitor_window_title">WorldFlightTracker — Flight &amp; ATC Monitor</string>
+</resources>
