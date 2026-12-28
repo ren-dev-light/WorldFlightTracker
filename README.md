@@ -252,7 +252,7 @@ Requirements: **JDK 21** and **Android SDK 36** (`minSdk = 26`).
 
 ## Support
 
-WorldFlightTracker is free and open-source with no ads or subscriptions. If you find it useful, you can support development via [GitHub Sponsors](https://github.com/sponsors/ren-dev-light) or [Buy Me a Coffee](https://buymeacoffee.com/rendevlight).
+WorldFlightTracker is free and open-source with no ads or subscriptions. If you find it useful, you can support development via [GitHub Sponsors](https://github.com/sponsors/ren-dev-light).
 
 ## License
 
