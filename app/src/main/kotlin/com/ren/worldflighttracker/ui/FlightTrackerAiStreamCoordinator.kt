@@ -4,6 +4,7 @@ import com.ren.worldflighttracker.data.AiSettingsStore
 import com.ren.worldflighttracker.data.LiveAtcAiTranscriber
 import com.ren.worldflighttracker.data.VhfVoiceActivityDetector
 import com.ren.worldflighttracker.data.WorldAirportCatalog
+import com.ren.worldflighttracker.domain.model.ActiveRadioMode
 import com.ren.worldflighttracker.domain.model.AiProvider
 import com.ren.worldflighttracker.domain.model.AiTranscriberState
 import com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry
@@ -185,12 +186,25 @@ internal class FlightTrackerAiStreamCoordinator(
             )
         }
 
-        val activeAirport = snap.liveAtcSession?.airportHub
-            ?: snap.liveAtcSession?.airportIcao?.let { WorldAirportCatalog.findByIcao(it) }
-            ?: snap.facilityContext?.airport
-        val channelTitle = snap.liveAtcSession?.activeChannelTitle
-            ?: snap.liveAtcSession?.airportIcao
-            ?: snap.facilityContext?.facilityName.orEmpty()
+        val localSess = snap.localSdrSession
+        val isLocalSdrActive = snap.activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM && localSess != null
+        val activeAirport = if (isLocalSdrActive) {
+            localSess.airportHub
+                ?: localSess.airportIcao.takeIf { it.isNotBlank() }?.let { WorldAirportCatalog.findByIcao(it) }
+                ?: snap.facilityContext?.airport
+        } else {
+            snap.liveAtcSession?.airportHub
+                ?: snap.liveAtcSession?.airportIcao?.let { WorldAirportCatalog.findByIcao(it) }
+                ?: snap.facilityContext?.airport
+        }
+        val channelTitle = if (isLocalSdrActive) {
+            val localIcao = localSess.airportIcao.takeIf { it.isNotBlank() }
+            if (localIcao != null) "$localIcao Local SDR" else "Local SDR"
+        } else {
+            snap.liveAtcSession?.activeChannelTitle
+                ?: snap.liveAtcSession?.airportIcao
+                ?: snap.facilityContext?.facilityName.orEmpty()
+        }
 
         val requestStartMono = monoClockMs()
         val result = try {

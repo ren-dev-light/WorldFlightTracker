@@ -85,8 +85,9 @@
 - **最終進入滑走路＆出発地の自動補正**: 公開路線DBのデータが古い場合でも、実際の離陸GPS始点や着陸直前の滑走路延長中心線（3度グライドスロープ）との一致から正しい出発空港・到着空港へ自動補正します。
 
 ### 2. 2つの航空無線モード（`REAL LIVE ATC` 実物配信 ＆ `SIMULATED ATC` 再現無線）
-- **Mode A — ペイン内 `REAL LIVE ATC`（`LiveATC.net` 公式ストリーム）**:
+- **Mode A — ペイン内 `REAL LIVE ATC`（`LiveATC.net` 公式ストリーム ＆ ローカルSDR連携）**:
   - 選択中の機体または最寄り空港の `Ground` / `Tower` / `Approach` / `Center` チャンネルを自動検出し、地図を隠さず右ペイン内のボタン1つで再生・一時停止・チャンネル切替ができます。
+  - **ローカルSDR受信機連携（Experimental）**: 自宅Wi-Fi上の Raspberry Pi や PC に RTL-SDR を繋いで受信している場合、設定から `dump1090` / `readsb` の機体JSON（`aircraft.json`）や `RTLSDR-Airband` 等の航空無線音声ストリームURLを登録すると、自前アンテナの機体データを地図に低遅延で優先合成し、実物無線枠内で音声再生・AI文字起こし・滑走路ハイライトまで連動できます（LiveATC・再現ATCとは排他切替されるため音が重なりません）。
   - **便利機能**: **`公式プレーヤー枠を隠す`** を押すと中段の白いWebView状態枠が畳まれ、再生ボタンから下のAI文字起こし一覧まで1画面に広く収まります。
 - **Mode B — 全世界対応 `SIMULATED ATC`（アプリ内VHF無線シンセサイザー）**:
   - 日本（電波法第59条）や英国・ドイツなど、航空無線の一般ネット配信が法律で制限されている空域でも楽しめるよう、実際の高度・針路・速度・最新METAR気象（風向風速・気圧QNH）からICAO標準英語交信＋日本語訳をリアルタイム生成し、`320〜2,850 Hz` のVHF無線帯域フィルタとPTTスケルチ音付きで音声合成再生します。
@@ -112,6 +113,8 @@ APIキーを設定しなくてもフライト追跡・LiveATC再生・再現ATC�
    - LiveATC無線を再生後、**`AI文字起こしを開始`** を押し、初回のみ表示される「アプリ内音声キャプチャ許可」を承認します（マイク権限はAndroid内部音声キャプチャの仕様上必要ですが、物理マイクからの録音は一切行いません）。
 3. **定刻判定・搭乗ゲート番号・1ヶ月先の時刻表を使う場合（項目 4）**:
    - [AirLabs](https://airlabs.co/) で無料アカウント（Free Plan：月1,000回まで無料・カード登録不要）を作成し、ダッシュボード上部の `API Key` を項目4に貼り付けて **保存** を押します。
+4. **自宅の Raspberry Pi / PC のローカルSDR受信機を繋ぐ場合 — Experimental（項目 5）**:
+   - **`5. ローカルSDR受信機連携 — Experimental`** を開いてスイッチをONにし、自宅Wi-Fi内の `.local` アドレスまたは `https://` URL（例: `http://raspberrypi.local:8080/data/aircraft.json` や `http://raspberrypi.local:8000/airband.mp3` ＋空港コード `RJTT` 等）を入力して **保存** を押します（片方のみでも動作します）。
 
 ---
 
@@ -137,8 +140,8 @@ APIキーを設定しなくてもフライト追跡・LiveATC再生・再現ATC�
    ソースコードやAPK内に開発者のAPIキーは一切含まれません。ユーザーが入力したAPIキーは端末内のハードウェア保護された **Android Keystore (`AES-256-GCM`)** で暗号化保存され、クラウドバックアップやJSONスナップショット出力にも一切含まれません。
 2. **自アプリ再生音のみの完全分離キャプチャ（物理マイク不使用）**:
    AI文字起こしは `AudioPlaybackCaptureConfiguration.Builder.addMatchingUid(Process.myUid())` により、`WorldFlightTracker` 自身が再生しているメディア音声のみをキャプチャします。周囲の会話やマイク音声は一切取得しません。
-3. **HTTPS通信の徹底**:
-   平文HTTP通信を無効化（`usesCleartextTraffic="false"`）し、埋め込みWebViewも許可ドメイン制限とローカルファイルアクセス遮断を徹底しています。
+3. **HTTPS通信の徹底とLANホスト限定許可**:
+   外部インターネットへの平文HTTP通信を無効化（`usesCleartextTraffic="false"`）しつつ、`network_security_config.xml` によりローカルSDR連携用の自宅LANホスト名（`.local`, `.lan`, `.home.arpa`, `localhost`）のみを安全にスコープ許可し、埋め込みWebViewも許可ドメイン制限とローカルファイルアクセス遮断を徹底しています。
 
 ---
 
@@ -147,7 +150,7 @@ APIキーを設定しなくてもフライト追跡・LiveATC再生・再現ATC�
 必要環境: **JDK 21** および **Android SDK 36** (`minSdk = 26`)
 
 ```bash
-# 全6スイート・70件の単体テスト＆Robolectric Compose UIテストを実行
+# 全6スイート・73件の単体テスト＆Robolectric Compose UIテストを実行
 ./gradlew testDebugUnitTest
 
 # Android Lint 静的解析を実行

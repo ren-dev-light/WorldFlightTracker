@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ren.worldflighttracker.audio.AtcAudioEngine
 import com.ren.worldflighttracker.audio.LiveAtcCaptureBus
+import com.ren.worldflighttracker.audio.LocalSdrAudioPlayer
+import com.ren.worldflighttracker.audio.NoOpLocalSdrAudioPlayer
 import com.ren.worldflighttracker.data.AiSettingsStore
 import com.ren.worldflighttracker.data.AirLabsByokScheduleClient
 import com.ren.worldflighttracker.data.AirlineCatalog
@@ -12,6 +14,7 @@ import com.ren.worldflighttracker.data.FlightCallsignNormalizer
 import com.ren.worldflighttracker.data.FlightRepository
 import com.ren.worldflighttracker.data.FlightScheduleProvider
 import com.ren.worldflighttracker.data.InMemoryAiSettingsStore
+import com.ren.worldflighttracker.data.LiveAdsbFlightRepository
 import com.ren.worldflighttracker.data.LiveAtcAiTranscriber
 import com.ren.worldflighttracker.data.LiveAtcConversationThreader
 import com.ren.worldflighttracker.data.NetworkMonitor
@@ -33,6 +36,9 @@ import com.ren.worldflighttracker.domain.model.FlightState
 import com.ren.worldflighttracker.domain.model.LiveAtcChannelOption
 import com.ren.worldflighttracker.domain.model.LiveAtcPlaybackStatus
 import com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry
+import com.ren.worldflighttracker.domain.model.LocalSdrConfig
+import com.ren.worldflighttracker.domain.model.LocalSdrPlaybackStatus
+import com.ren.worldflighttracker.domain.model.LocalSdrRadioSession
 import com.ren.worldflighttracker.domain.model.NavTab
 import com.ren.worldflighttracker.domain.model.RegionFilter
 import com.ren.worldflighttracker.domain.model.SpokenFlightHighlight
@@ -66,7 +72,8 @@ class FlightTrackerViewModel(
     private val monoClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val aiSettingsStore: AiSettingsStore = InMemoryAiSettingsStore(),
     aiTranscriber: LiveAtcAiTranscriber = LiveAtcAiTranscriber(),
-    private val scheduleProvider: FlightScheduleProvider = AirLabsByokScheduleClient()
+    private val scheduleProvider: FlightScheduleProvider = AirLabsByokScheduleClient(),
+    private val localSdrPlayer: LocalSdrAudioPlayer = NoOpLocalSdrAudioPlayer()
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -104,6 +111,12 @@ class FlightTrackerViewModel(
     }
 
     init {
+        if (repository is LiveAdsbFlightRepository) {
+            repository.localAdsbUrlProvider = {
+                val sdr = aiSettingsStore.loadLocalSdrConfig()
+                if (sdr.hasActiveAdsbJson) sdr.adsbJsonUrl else null
+            }
+        }
         observeSystemAndAudioStreams()
     }
 
@@ -189,13 +202,42 @@ class FlightTrackerViewModel(
         }
         viewModelScope.launch {
             LiveAtcCaptureBus.utterancePcm8kFlow.collect { pcm8k ->
+                if (_uiState.value.activeRadioMode == ActiveRadioMode.SIMULATED_ATC) return@collect
                 aiStreamCoordinator.enqueueAndDrainPcm8k(pcm8k)
             }
         }
         viewModelScope.launch {
             LiveAtcCaptureBus.utteranceWavFlow.collect { wavBytes ->
+                if (_uiState.value.activeRadioMode == ActiveRadioMode.SIMULATED_ATC) return@collect
                 val clipSec = ((wavBytes.size - 44).coerceAtLeast(0)) / 32000.0
                 aiStreamCoordinator.processCoalescedWav(wavBytes, clipSec, mergedClipCount = 1)
+            }
+        }
+        viewModelScope.launch {
+            localSdrPlayer.status.collect { sdrStatus ->
+                _uiState.update { prev ->
+                    val currentLocal = prev.localSdrSession ?: return@update prev
+                    val nextMode = when (sdrStatus) {
+                        LocalSdrPlaybackStatus.CONNECTING,
+                        LocalSdrPlaybackStatus.PLAYING -> ActiveRadioMode.LOCAL_SDR_STREAM
+                        LocalSdrPlaybackStatus.IDLE,
+                        LocalSdrPlaybackStatus.PAUSED,
+                        LocalSdrPlaybackStatus.ERROR -> {
+                            if (prev.activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM) {
+                                ActiveRadioMode.NONE
+                            } else {
+                                prev.activeRadioMode
+                            }
+                        }
+                    }
+                    prev.copy(
+                        activeRadioMode = nextMode,
+                        localSdrSession = currentLocal.copy(
+                            status = sdrStatus,
+                            errorDetail = localSdrPlayer.lastErrorDetail.value
+                        )
+                    )
+                }
             }
         }
     }
@@ -700,7 +742,14 @@ class FlightTrackerViewModel(
     fun startSimulatedAtc() {
         val state = _uiState.value
         if (state.atcTransmissions.isEmpty()) return
-        _uiState.update { it.copy(activeRadioMode = ActiveRadioMode.SIMULATED_ATC, liveAtcSession = null) }
+        localSdrPlayer.stop()
+        _uiState.update {
+            it.copy(
+                activeRadioMode = ActiveRadioMode.SIMULATED_ATC,
+                liveAtcSession = null,
+                localSdrSession = null
+            )
+        }
         audioEngine.playSimulatedDialogue(state.atcTransmissions, loopSectorChatter = state.loopSectorChatter)
     }
 
@@ -711,7 +760,10 @@ class FlightTrackerViewModel(
 
     fun openLiveAtcMiniPlayer(airport: AirportHub, url: String) {
         audioEngine.stop()
-        _uiState.update { prev -> LiveAtcSessionReducer.openSession(prev, airport, url) }
+        localSdrPlayer.stop()
+        _uiState.update { prev ->
+            LiveAtcSessionReducer.openSession(prev.copy(localSdrSession = null), airport, url)
+        }
     }
 
     fun onLiveAtcChannelsDiscovered(
@@ -729,11 +781,13 @@ class FlightTrackerViewModel(
 
     fun selectLiveAtcChannel(channelId: String): LiveAtcChannelOption? {
         audioEngine.stop()
+        localSdrPlayer.stop()
         val current = _uiState.value.liveAtcSession ?: return null
         val target = current.channels.firstOrNull { it.id == channelId } ?: return null
         _uiState.update { prev ->
             prev.copy(
                 activeRadioMode = ActiveRadioMode.LIVE_ATC_EXTERNAL,
+                localSdrSession = null,
                 liveAtcSession = prev.liveAtcSession?.copy(
                     activeChannelId = target.id,
                     activeChannelTitle = target.title,
@@ -746,11 +800,19 @@ class FlightTrackerViewModel(
     }
 
     fun setLiveAtcPaused(paused: Boolean) {
-        if (!paused) audioEngine.stop()
+        if (!paused) {
+            audioEngine.stop()
+            localSdrPlayer.stop()
+        }
         _uiState.update { prev ->
             val session = prev.liveAtcSession ?: return@update prev
             prev.copy(
-                activeRadioMode = if (paused) ActiveRadioMode.NONE else ActiveRadioMode.LIVE_ATC_EXTERNAL,
+                activeRadioMode = if (paused) {
+                    if (prev.activeRadioMode == ActiveRadioMode.LIVE_ATC_EXTERNAL) ActiveRadioMode.NONE else prev.activeRadioMode
+                } else {
+                    ActiveRadioMode.LIVE_ATC_EXTERNAL
+                },
+                localSdrSession = if (paused) prev.localSdrSession else null,
                 liveAtcSession = session.copy(
                     isPausedByUser = paused,
                     playbackStatus = if (paused) LiveAtcPlaybackStatus.PAUSED else LiveAtcPlaybackStatus.BUFFERING
@@ -804,6 +866,7 @@ class FlightTrackerViewModel(
 
     fun markLiveAtcExternalLaunched() {
         audioEngine.stop()
+        localSdrPlayer.stop()
         _uiState.update { prev ->
             val pausedEmbedded = prev.liveAtcSession?.let { sess ->
                 if (!sess.isPausedByUser) {
@@ -817,7 +880,74 @@ class FlightTrackerViewModel(
             }
             prev.copy(
                 activeRadioMode = ActiveRadioMode.LIVE_ATC_EXTERNAL,
-                liveAtcSession = pausedEmbedded
+                liveAtcSession = pausedEmbedded,
+                localSdrSession = null
+            )
+        }
+    }
+
+    /**
+     * Starts streaming the user's configured local SDR VHF airband URL (`RTLSDR-Airband` / Icecast)
+     * while mutually stopping any active Simulated ATC or LiveATC.net playback so two radio sources
+     * never overlap.
+     */
+    fun startLocalSdrStream(fallbackAirport: AirportHub? = null) {
+        val snap = _uiState.value
+        val sdr = snap.aiConfig.localSdr
+        if (!sdr.hasActiveAirbandStream) return
+
+        audioEngine.stop()
+        val configuredHub = sdr.normalizedAirportIcao
+            .takeIf { it.isNotEmpty() }
+            ?.let { WorldAirportCatalog.findByIcao(it) }
+        val resolvedHub = configuredHub
+            ?: fallbackAirport
+            ?: snap.facilityContext?.airport
+            ?: snap.destinationAirport
+        val resolvedIcao = resolvedHub?.icao ?: sdr.normalizedAirportIcao
+        val resolvedName = resolvedHub?.displayNameWithCodes(snap.uiLanguage)
+            ?: resolvedIcao.ifEmpty { "Local SDR" }
+
+        _uiState.update { prev ->
+            val pausedLiveAtc = prev.liveAtcSession?.let { sess ->
+                if (!sess.isPausedByUser) {
+                    sess.copy(isPausedByUser = true, playbackStatus = LiveAtcPlaybackStatus.PAUSED)
+                } else {
+                    sess
+                }
+            }
+            prev.copy(
+                activeRadioMode = ActiveRadioMode.LOCAL_SDR_STREAM,
+                liveAtcSession = pausedLiveAtc,
+                localSdrSession = LocalSdrRadioSession(
+                    streamUrl = sdr.airbandStreamUrl.trim(),
+                    airportIcao = resolvedIcao,
+                    airportDisplayName = resolvedName,
+                    airportHub = resolvedHub,
+                    status = LocalSdrPlaybackStatus.CONNECTING
+                )
+            )
+        }
+        localSdrPlayer.playStream(sdr.airbandStreamUrl)
+    }
+
+    fun stopLocalSdrStream(closeSession: Boolean = false) {
+        localSdrPlayer.stop()
+        _uiState.update { prev ->
+            prev.copy(
+                activeRadioMode = if (prev.activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM) {
+                    ActiveRadioMode.NONE
+                } else {
+                    prev.activeRadioMode
+                },
+                localSdrSession = if (closeSession) {
+                    null
+                } else {
+                    prev.localSdrSession?.copy(
+                        status = LocalSdrPlaybackStatus.PAUSED,
+                        errorDetail = null
+                    )
+                }
             )
         }
     }
@@ -868,10 +998,18 @@ class FlightTrackerViewModel(
                     )
                 )
             }
+            val updatedLocalSdr = prev.localSdrSession?.let { localSess ->
+                val hub = localSess.airportHub
+                    ?: localSess.airportIcao.takeIf { it.isNotBlank() }?.let { WorldAirportCatalog.findByIcao(it) }
+                localSess.copy(
+                    airportDisplayName = hub?.displayNameWithCodes(language) ?: localSess.airportDisplayName
+                )
+            }
             prev.copy(
                 uiLanguage = language,
                 selectedAirlineDisplay = updatedAirline,
-                liveAtcSession = updatedSession
+                liveAtcSession = updatedSession,
+                localSdrSession = updatedLocalSdr
             )
         }
     }
@@ -894,22 +1032,41 @@ class FlightTrackerViewModel(
         provider: AiProvider,
         targetLanguage: AiTargetLanguage,
         newApiKeyIfEdited: String?,
-        newScheduleApiKeyIfEdited: String? = null
+        newScheduleApiKeyIfEdited: String? = null,
+        newLocalSdrConfig: LocalSdrConfig? = null
     ) {
+        val prevLocalSdr = _uiState.value.aiConfig.localSdr
         aiSettingsStore.saveSettings(provider, targetLanguage, newApiKeyIfEdited)
         if (!newScheduleApiKeyIfEdited.isNullOrBlank()) {
             aiSettingsStore.saveScheduleApiKey(newScheduleApiKeyIfEdited)
         }
+        if (newLocalSdrConfig != null) {
+            aiSettingsStore.saveLocalSdrConfig(newLocalSdrConfig)
+        }
+        val reloadedConfig = aiSettingsStore.loadConfig()
+        val activeLocalStreamChangedOrDisabled = newLocalSdrConfig != null &&
+            (!reloadedConfig.localSdr.hasActiveAirbandStream ||
+                reloadedConfig.localSdr.airbandStreamUrl != prevLocalSdr.airbandStreamUrl ||
+                reloadedConfig.localSdr.normalizedAirportIcao != prevLocalSdr.normalizedAirportIcao)
+        if (activeLocalStreamChangedOrDisabled && _uiState.value.localSdrSession != null) {
+            stopLocalSdrStream(closeSession = true)
+        }
         _uiState.update {
             it.copy(
-                aiConfig = aiSettingsStore.loadConfig(),
+                aiConfig = reloadedConfig,
                 aiTranscriberError = null,
                 statusBannerMessage = tr(
                     it.uiLanguage,
-                    "API設定を暗号化して保存しました",
-                    "Encrypted and saved BYOK API settings"
+                    "設定を保存しました",
+                    "Saved settings"
                 )
             )
+        }
+        if (newLocalSdrConfig != null &&
+            reloadedConfig.localSdr.hasActiveAdsbJson &&
+            reloadedConfig.localSdr.adsbJsonUrl != prevLocalSdr.adsbJsonUrl
+        ) {
+            refreshFlights(isManualTrigger = false)
         }
         // Re-enrich active live flight or active pre-flight plan immediately when a new schedule key is saved
         if (!newScheduleApiKeyIfEdited.isNullOrBlank()) {
@@ -1061,6 +1218,7 @@ class FlightTrackerViewModel(
     override fun onCleared() {
         super.onCleared()
         aiStreamCoordinator.cancelAndResetQueue()
+        localSdrPlayer.release()
         audioEngine.release()
     }
 
@@ -1068,18 +1226,21 @@ class FlightTrackerViewModel(
         private val repository: FlightRepository,
         private val audioEngineProvider: () -> AtcAudioEngine,
         private val networkMonitorProvider: () -> NetworkMonitor,
-        private val aiSettingsStoreProvider: () -> AiSettingsStore
+        private val aiSettingsStoreProvider: () -> AiSettingsStore,
+        private val localSdrPlayerProvider: () -> LocalSdrAudioPlayer
     ) : ViewModelProvider.Factory {
         constructor(
             repository: FlightRepository,
             audioEngine: AtcAudioEngine,
             networkMonitor: NetworkMonitor,
-            aiSettingsStore: AiSettingsStore = InMemoryAiSettingsStore()
+            aiSettingsStore: AiSettingsStore = InMemoryAiSettingsStore(),
+            localSdrPlayer: LocalSdrAudioPlayer = NoOpLocalSdrAudioPlayer()
         ) : this(
             repository = repository,
             audioEngineProvider = { audioEngine },
             networkMonitorProvider = { networkMonitor },
-            aiSettingsStoreProvider = { aiSettingsStore }
+            aiSettingsStoreProvider = { aiSettingsStore },
+            localSdrPlayerProvider = { localSdrPlayer }
         )
 
         companion object {
@@ -1087,12 +1248,14 @@ class FlightTrackerViewModel(
                 repository: FlightRepository,
                 audioEngineProvider: () -> AtcAudioEngine,
                 networkMonitorProvider: () -> NetworkMonitor,
-                aiSettingsStoreProvider: () -> AiSettingsStore
+                aiSettingsStoreProvider: () -> AiSettingsStore,
+                localSdrPlayerProvider: () -> LocalSdrAudioPlayer = { NoOpLocalSdrAudioPlayer() }
             ): Factory = Factory(
                 repository = repository,
                 audioEngineProvider = audioEngineProvider,
                 networkMonitorProvider = networkMonitorProvider,
-                aiSettingsStoreProvider = aiSettingsStoreProvider
+                aiSettingsStoreProvider = aiSettingsStoreProvider,
+                localSdrPlayerProvider = localSdrPlayerProvider
             )
         }
 
@@ -1102,7 +1265,8 @@ class FlightTrackerViewModel(
                 repository = repository,
                 audioEngine = audioEngineProvider(),
                 networkMonitor = networkMonitorProvider(),
-                aiSettingsStore = aiSettingsStoreProvider()
+                aiSettingsStore = aiSettingsStoreProvider(),
+                localSdrPlayer = localSdrPlayerProvider()
             ) as T
         }
     }

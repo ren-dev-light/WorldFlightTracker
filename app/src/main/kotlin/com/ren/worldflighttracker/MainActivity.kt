@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.net.toUri
 import androidx.core.util.Consumer
 import androidx.lifecycle.ViewModelProvider
+import com.ren.worldflighttracker.audio.AndroidLocalSdrAudioPlayer
 import com.ren.worldflighttracker.audio.AndroidVhfAtcAudioEngine
 import com.ren.worldflighttracker.data.AndroidKeystoreAiSettingsStore
 import com.ren.worldflighttracker.data.AndroidNetworkMonitor
@@ -52,7 +53,8 @@ class MainActivity : ComponentActivity() {
             repository = LiveAdsbFlightRepository.getSharedInstance(appCtx),
             audioEngineProvider = { AndroidVhfAtcAudioEngine(appCtx) },
             networkMonitorProvider = { AndroidNetworkMonitor(appCtx) },
-            aiSettingsStoreProvider = { AndroidKeystoreAiSettingsStore(appCtx) }
+            aiSettingsStoreProvider = { AndroidKeystoreAiSettingsStore(appCtx) },
+            localSdrPlayerProvider = { AndroidLocalSdrAudioPlayer() }
         )
         viewModel = ViewModelProvider(this, factory)[FlightTrackerViewModel::class.java]
 
@@ -140,7 +142,8 @@ class FlightMonitorActivity : ComponentActivity() {
             repository = LiveAdsbFlightRepository.getSharedInstance(appCtx),
             audioEngineProvider = { AndroidVhfAtcAudioEngine(appCtx) },
             networkMonitorProvider = { AndroidNetworkMonitor(appCtx) },
-            aiSettingsStoreProvider = { AndroidKeystoreAiSettingsStore(appCtx) }
+            aiSettingsStoreProvider = { AndroidKeystoreAiSettingsStore(appCtx) },
+            localSdrPlayerProvider = { AndroidLocalSdrAudioPlayer() }
         )
         val vm = ViewModelProvider(this, factory)[FlightTrackerViewModel::class.java]
         if (savedInstanceState == null) {

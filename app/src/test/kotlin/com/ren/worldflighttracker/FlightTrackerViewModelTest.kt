@@ -111,6 +111,7 @@ class FlightTrackerViewModelTest {
         override val availableAudioRoutes = MutableStateFlow(listOf(AudioRouteOption(1, "Speaker")))
         override val selectedAudioRouteId = MutableStateFlow<Int?>(1)
         var playedDialogueCount = 0
+        var stopCalls = 0
 
         override fun playSimulatedDialogue(transmissions: List<AtcTransmission>, loopSectorChatter: Boolean) {
             playedDialogueCount++
@@ -119,6 +120,7 @@ class FlightTrackerViewModelTest {
         }
 
         override fun stop() {
+            stopCalls++
             isSpeaking.value = false
             currentTransmissionId.value = null
         }
@@ -481,5 +483,94 @@ class FlightTrackerViewModelTest {
             "Antimeridian imported plannedWaypoints must split across ±180°",
             vm.uiState.value.plannedSegments.size >= 2
         )
+    }
+
+    @Test
+    fun localSdrStream_enforcesThreeWayRadioMutualExclusionPersistsAcrossSelectionAndScopesRunways() = runTest(testDispatcher) {
+        val audio = RecordingAudioEngine()
+        val sdrPlayer = com.ren.worldflighttracker.audio.NoOpLocalSdrAudioPlayer()
+        val vm = FlightTrackerViewModel(
+            repository = FakeFlightRepository(),
+            audioEngine = audio,
+            networkMonitor = FakeAlwaysOnlineMonitor(),
+            localSdrPlayer = sdrPlayer
+        )
+        vm.refreshFlights()
+        advanceUntilIdle()
+
+        // Configure experimental Local SDR integration (adsb.json + RJTT airband stream)
+        vm.saveAiTranscriptionSettings(
+            provider = com.ren.worldflighttracker.domain.model.AiProvider.GEMINI,
+            targetLanguage = com.ren.worldflighttracker.domain.model.AiTargetLanguage.JA,
+            newApiKeyIfEdited = "AIzaSyTestKey123456789",
+            newLocalSdrConfig = com.ren.worldflighttracker.domain.model.LocalSdrConfig(
+                enabled = true,
+                adsbJsonUrl = "http://raspberrypi.local:8080/data/aircraft.json",
+                airbandStreamUrl = "http://raspberrypi.local:8000/rjtt_twr.mp3",
+                airbandAirportIcao = "RJTT"
+            )
+        )
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.aiConfig.localSdr.hasActiveAdsbJson)
+        assertTrue(vm.uiState.value.aiConfig.localSdr.hasActiveAirbandStream)
+
+        // 1) Start Simulated ATC on JAL495, then start Local SDR -> Simulated ATC must immediately stop!
+        vm.selectFlight("851936")
+        advanceUntilIdle()
+        vm.startSimulatedAtc()
+        assertEquals(ActiveRadioMode.SIMULATED_ATC, vm.uiState.value.activeRadioMode)
+
+        val stopsBeforeLocal = audio.stopCalls
+        vm.startLocalSdrStream()
+        advanceUntilIdle()
+        assertTrue("Starting Local SDR must stop Simulated ATC", audio.stopCalls > stopsBeforeLocal)
+        assertEquals(ActiveRadioMode.LOCAL_SDR_STREAM, vm.uiState.value.activeRadioMode)
+        assertEquals("RJTT", vm.uiState.value.localSdrSession?.airportIcao)
+
+        // 2) Switch to KJFK LiveATC -> Local SDR must immediately stop so 2 streams never overlap!
+        val kjfk = com.ren.worldflighttracker.data.WorldAirportCatalog.findByIcao("KJFK")!!
+        vm.openLiveAtcMiniPlayer(kjfk, "https://www.liveatc.net/search/?icao=KJFK")
+        advanceUntilIdle()
+        assertEquals(ActiveRadioMode.LIVE_ATC_EXTERNAL, vm.uiState.value.activeRadioMode)
+        assertEquals(null, vm.uiState.value.localSdrSession)
+
+        // 3) Switch back to Local SDR -> LiveATC session must automatically pause!
+        vm.startLocalSdrStream()
+        advanceUntilIdle()
+        assertEquals(ActiveRadioMode.LOCAL_SDR_STREAM, vm.uiState.value.activeRadioMode)
+        assertEquals(true, vm.uiState.value.liveAtcSession?.isPausedByUser)
+
+        // 4) Switching aircraft or deselecting must preserve active Local SDR radio playback
+        vm.selectFlight("a12345")
+        advanceUntilIdle()
+        assertEquals(ActiveRadioMode.LOCAL_SDR_STREAM, vm.uiState.value.activeRadioMode)
+        vm.selectFlight(null)
+        advanceUntilIdle()
+        assertEquals(ActiveRadioMode.LOCAL_SDR_STREAM, vm.uiState.value.activeRadioMode)
+
+        // 5) Runway 34R mentioned on RJTT Local SDR stream lights up strictly on RJTT!
+        vm.recordLiveAtcTranscriptEntries(
+            listOf(
+                com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                    id = "rjtt_sdr_1",
+                    timestampLabel = "12:15:00",
+                    speakerRole = com.ren.worldflighttracker.domain.model.AtcSpeakerRole.CONTROLLER,
+                    matchedCallsign = "JAL495",
+                    matchedIcao24 = "851936",
+                    englishText = "Japan Air 495, Tokyo Tower, Runway 34R, cleared to land.",
+                    translatedText = "日本航空495便、東京タワー、滑走路34R着陸支障なし。",
+                    airportIcao = "RJTT"
+                )
+            )
+        )
+        val (rwyIcao, rwys) = vm.uiState.value.resolveHighlightedRunwayContext()
+        assertEquals("RJTT", rwyIcao)
+        assertEquals(setOf("34R"), rwys)
+
+        // 6) Stopping Local SDR transitions cleanly back to NONE
+        vm.stopLocalSdrStream(closeSession = true)
+        advanceUntilIdle()
+        assertEquals(ActiveRadioMode.NONE, vm.uiState.value.activeRadioMode)
+        assertEquals(null, vm.uiState.value.localSdrSession)
     }
 }

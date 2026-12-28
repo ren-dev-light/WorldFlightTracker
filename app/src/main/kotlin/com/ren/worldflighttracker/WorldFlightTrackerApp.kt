@@ -78,6 +78,7 @@ import com.ren.worldflighttracker.ui.components.AtcRadioConsolePane
 import com.ren.worldflighttracker.ui.components.FlightCollectionPane
 import com.ren.worldflighttracker.ui.components.KeyboardShortcutsDialog
 import com.ren.worldflighttracker.ui.components.LiveAtcRootKeepAliveAndHiddenPanePill
+import com.ren.worldflighttracker.ui.components.LocalSdrHiddenPanePill
 import com.ren.worldflighttracker.ui.components.TopAdaptiveHeaderBar
 import com.ren.worldflighttracker.ui.components.WorldRadarCanvas
 import com.ren.worldflighttracker.ui.components.launchSplitLiveAtcCustomTab
@@ -115,6 +116,7 @@ fun WorldFlightTrackerApp(
         uiState.liveAtcTranscripts,
         uiState.activeTranscriptFilter,
         uiState.liveAtcSession?.airportIcao,
+        uiState.localSdrSession?.airportIcao,
         uiState.activeRadioMode,
         uiState.atcTransmissions,
         uiState.activeTransmissionId,
@@ -170,6 +172,15 @@ fun WorldFlightTrackerApp(
         onVerificationRequired = { viewModel.onLiveAtcVerificationRequired() },
         onPlaybackStatusChanged = { status -> viewModel.onLiveAtcPlaybackStatusChanged(status) }
     )
+
+    // Guarantee WebView HTML5 audio immediately mutes/pauses whenever Local SDR or Simulated ATC takes over
+    LaunchedEffect(uiState.activeRadioMode) {
+        if (uiState.activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM ||
+            uiState.activeRadioMode == ActiveRadioMode.SIMULATED_ATC
+        ) {
+            liveAtcWebController.setPlaybackPaused(true)
+        }
+    }
 
     LaunchedEffect(Unit) {
         runCatching { rootWorkspaceFocusRequester.requestFocus() }
@@ -473,6 +484,7 @@ fun WorldFlightTrackerApp(
                 selectedFlight = uiState.selectedFlight,
                 allFlights = uiState.allFlights,
                 liveAtcSession = uiState.liveAtcSession,
+                localSdrSession = uiState.localSdrSession,
                 liveAtcWebController = liveAtcWebController,
                 selectedAirlineDisplay = uiState.selectedAirlineDisplay,
                 selectedCallsignIata = uiState.selectedCallsignIata,
@@ -510,6 +522,8 @@ fun WorldFlightTrackerApp(
                 onToggleLiveAtcWebFrameDetails = { viewModel.toggleLiveAtcWebFrameDetails() },
                 onCloseLiveAtcSession = { viewModel.closeLiveAtcMiniPlayer() },
                 onLaunchLiveAtcExternal = triggerOpenLiveAtc,
+                onStartLocalSdrStream = { hub -> viewModel.startLocalSdrStream(hub) },
+                onStopLocalSdrStream = { close -> viewModel.stopLocalSdrStream(close) },
                 aiConfig = uiState.aiConfig,
                 aiTranscriberState = uiState.aiTranscriberState,
                 aiCaptureAudioLevel = uiState.aiCaptureAudioLevel,
@@ -770,6 +784,7 @@ fun WorldFlightTrackerApp(
                 activeSession?.airportIcao
             }
             val isInlineFrameMountedInRightPane = isRightAtcPaneVisible &&
+                uiState.activeRadioMode != ActiveRadioMode.LOCAL_SDR_STREAM &&
                 activeSession != null &&
                 activeSession.airportIcao == rightPaneDisplayedIcao &&
                 (activeSession.showWebFrameDetails ||
@@ -781,6 +796,9 @@ fun WorldFlightTrackerApp(
                 detectedPosture == FormFactorPosture.ANDROID_LAPTOP_DESKTOP
             val hasBottomNav = detectedPosture == FormFactorPosture.PHONE_OR_FOLD_CLOSED
 
+            val preferLocalHiddenPill = uiState.localSdrSession != null &&
+                (activeSession == null || uiState.activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM)
+
             LiveAtcRootKeepAliveAndHiddenPanePill(
                 session = activeSession,
                 controller = liveAtcWebController,
@@ -788,6 +806,7 @@ fun WorldFlightTrackerApp(
                 isInlineWebFrameMountedInRightPane = isInlineFrameMountedInRightPane,
                 onSetPaused = { viewModel.setLiveAtcPaused(it) },
                 onDisconnect = { viewModel.closeLiveAtcMiniPlayer() },
+                suppressHiddenPill = preferLocalHiddenPill,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(
@@ -797,13 +816,30 @@ fun WorldFlightTrackerApp(
                     )
             )
 
+            if (preferLocalHiddenPill) {
+                LocalSdrHiddenPanePill(
+                    session = uiState.localSdrSession,
+                    isRightAtcPaneVisible = isRightAtcPaneVisible,
+                    onResume = { viewModel.startLocalSdrStream() },
+                    onPause = { viewModel.stopLocalSdrStream(closeSession = false) },
+                    onClose = { viewModel.stopLocalSdrStream(closeSession = true) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            start = if (hasRail) 98.dp else 12.dp,
+                            end = 16.dp,
+                            bottom = if (hasBottomNav) 92.dp else 18.dp
+                        )
+                )
+            }
+
             if (uiState.isAiSettingsDialogOpen) {
                 AiTranscriptionSettingsDialog(
                     currentConfig = uiState.aiConfig,
                     hasKeyForProvider = { viewModel.hasApiKeyForProvider(it) },
                     maskedKeyForProvider = { viewModel.maskedKeyForProvider(it) },
-                    onSave = { prov, lang, newKey, newSchedKey ->
-                        viewModel.saveAiTranscriptionSettings(prov, lang, newKey, newSchedKey)
+                    onSave = { prov, lang, newKey, newSchedKey, localSdrCfg ->
+                        viewModel.saveAiTranscriptionSettings(prov, lang, newKey, newSchedKey, localSdrCfg)
                     },
                     onClearKey = { viewModel.clearAiApiKey(it) },
                     onClearScheduleKey = { viewModel.clearScheduleApiKey() },

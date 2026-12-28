@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Network security policy for WorldFlightTracker:
+  - Enforces HTTPS/TLS (cleartextTrafficPermitted="false") for all public internet endpoints.
+  - Permits cleartext HTTP strictly for local home-network mDNS / LAN hostnames (.local, .lan,
+    .home.arpa) and loopback so optional Raspberry Pi / PC SDR receivers (e.g.,
+    http://raspberrypi.local:8080/data/aircraft.json or http://raspberrypi.local:8000/airband.mp3)
+    can stream over home Wi-Fi/LAN without weakening internet transport security.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">local</domain>
+        <domain includeSubdomains="true">lan</domain>
+        <domain includeSubdomains="true">home.arpa</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

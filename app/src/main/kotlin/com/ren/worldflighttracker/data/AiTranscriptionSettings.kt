@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.ren.worldflighttracker.domain.model.AiProvider
 import com.ren.worldflighttracker.domain.model.AiTargetLanguage
+import com.ren.worldflighttracker.domain.model.LocalSdrConfig
 import com.ren.worldflighttracker.domain.model.UiLanguage
 import java.security.KeyStore
 import java.util.Locale
@@ -20,7 +21,8 @@ data class AiTranscriptionConfig(
     val hasApiKeyForSelectedProvider: Boolean = false,
     val maskedKeyPreview: String = "",
     val hasScheduleApiKey: Boolean = false,
-    val maskedScheduleKeyPreview: String = ""
+    val maskedScheduleKeyPreview: String = "",
+    val localSdr: LocalSdrConfig = LocalSdrConfig()
 )
 
 interface AiSettingsStore {
@@ -31,6 +33,8 @@ interface AiSettingsStore {
     fun getScheduleApiKey(): String = ""
     fun saveScheduleApiKey(newApiKeyIfEdited: String?) {}
     fun clearScheduleApiKey() {}
+    fun loadLocalSdrConfig(): LocalSdrConfig = LocalSdrConfig()
+    fun saveLocalSdrConfig(config: LocalSdrConfig) {}
     fun loadUiLanguage(): UiLanguage = UiLanguage.JA
     fun saveUiLanguage(language: UiLanguage) {}
 }
@@ -48,6 +52,7 @@ class InMemoryAiSettingsStore(
     private var uiLanguage: UiLanguage = initialUiLanguage
     private val keys = mutableMapOf<AiProvider, String>()
     private var scheduleApiKey: String = ""
+    private var localSdrConfig: LocalSdrConfig = LocalSdrConfig()
 
     override fun loadConfig(): AiTranscriptionConfig {
         val k = keys[provider].orEmpty()
@@ -57,7 +62,8 @@ class InMemoryAiSettingsStore(
             hasApiKeyForSelectedProvider = k.isNotBlank(),
             maskedKeyPreview = maskApiKey(k),
             hasScheduleApiKey = scheduleApiKey.isNotBlank(),
-            maskedScheduleKeyPreview = maskApiKey(scheduleApiKey)
+            maskedScheduleKeyPreview = maskApiKey(scheduleApiKey),
+            localSdr = localSdrConfig
         )
     }
 
@@ -93,6 +99,16 @@ class InMemoryAiSettingsStore(
 
     override fun clearScheduleApiKey() {
         scheduleApiKey = ""
+    }
+
+    override fun loadLocalSdrConfig(): LocalSdrConfig = localSdrConfig
+
+    override fun saveLocalSdrConfig(config: LocalSdrConfig) {
+        localSdrConfig = config.copy(
+            adsbJsonUrl = config.adsbJsonUrl.trim(),
+            airbandStreamUrl = config.airbandStreamUrl.trim(),
+            airbandAirportIcao = config.airbandAirportIcao.trim().uppercase(Locale.US)
+        )
     }
 
     override fun loadUiLanguage(): UiLanguage = uiLanguage
@@ -134,7 +150,8 @@ class AndroidKeystoreAiSettingsStore(context: Context) : AiSettingsStore {
             hasApiKeyForSelectedProvider = rawKey.isNotBlank(),
             maskedKeyPreview = maskApiKey(rawKey),
             hasScheduleApiKey = rawSchedKey.isNotBlank(),
-            maskedScheduleKeyPreview = maskApiKey(rawSchedKey)
+            maskedScheduleKeyPreview = maskApiKey(rawSchedKey),
+            localSdr = loadLocalSdrConfig()
         )
     }
 
@@ -209,6 +226,27 @@ class AndroidKeystoreAiSettingsStore(context: Context) : AiSettingsStore {
         prefs.edit().remove(KEY_ENC_SCHEDULE_API).apply()
     }
 
+    override fun loadLocalSdrConfig(): LocalSdrConfig {
+        return LocalSdrConfig(
+            enabled = prefs.getBoolean(KEY_LOCAL_SDR_ENABLED, false),
+            adsbJsonUrl = prefs.getString(KEY_LOCAL_SDR_ADSB_URL, null)?.trim().orEmpty(),
+            airbandStreamUrl = prefs.getString(KEY_LOCAL_SDR_AIRBAND_URL, null)?.trim().orEmpty(),
+            airbandAirportIcao = prefs.getString(KEY_LOCAL_SDR_AIRPORT_ICAO, null)
+                ?.trim()
+                ?.uppercase(Locale.US)
+                .orEmpty()
+        )
+    }
+
+    override fun saveLocalSdrConfig(config: LocalSdrConfig) {
+        prefs.edit()
+            .putBoolean(KEY_LOCAL_SDR_ENABLED, config.enabled)
+            .putString(KEY_LOCAL_SDR_ADSB_URL, config.adsbJsonUrl.trim())
+            .putString(KEY_LOCAL_SDR_AIRBAND_URL, config.airbandStreamUrl.trim())
+            .putString(KEY_LOCAL_SDR_AIRPORT_ICAO, config.airbandAirportIcao.trim().uppercase(Locale.US))
+            .apply()
+    }
+
     private fun secretPrefKey(provider: AiProvider): String = "enc_api_key_${provider.name}"
 
     private fun getOrCreateAesKey(forceRegenerate: Boolean = false): SecretKey? = runCatching {
@@ -280,6 +318,10 @@ class AndroidKeystoreAiSettingsStore(context: Context) : AiSettingsStore {
         private const val KEY_TARGET_LANG = "selected_target_language"
         private const val KEY_UI_LANGUAGE = "selected_ui_language"
         private const val KEY_ENC_SCHEDULE_API = "enc_schedule_api_key_AIRLABS"
+        private const val KEY_LOCAL_SDR_ENABLED = "local_sdr_enabled"
+        private const val KEY_LOCAL_SDR_ADSB_URL = "local_sdr_adsb_json_url"
+        private const val KEY_LOCAL_SDR_AIRBAND_URL = "local_sdr_airband_stream_url"
+        private const val KEY_LOCAL_SDR_AIRPORT_ICAO = "local_sdr_airband_airport_icao"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "wft_byok_aes256_key"
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"

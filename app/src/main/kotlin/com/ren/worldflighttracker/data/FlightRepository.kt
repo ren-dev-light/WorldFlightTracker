@@ -113,6 +113,15 @@ class LiveAdsbFlightRepository(
     @Volatile
     private var lastViewportPolledLon: Double = Double.NaN
 
+    /**
+     * Optional provider supplying an active local SDR `aircraft.json` URL (e.g., Raspberry Pi
+     * `readsb` / `dump1090` over home Wi-Fi/LAN) when enabled by the user in Settings.
+     */
+    @Volatile
+    var localAdsbUrlProvider: () -> String? = { null }
+
+    internal var localSdrHttpGetOverride: ((String, Int) -> String?)? = null
+
     private fun readFreshDiskSnapshot(maxAgeSec: Long = 180L): List<FlightState> {
         return runCatching {
             if (!cacheFile.exists()) return emptyList()
@@ -334,12 +343,14 @@ class LiveAdsbFlightRepository(
                 val safeZoom = if (zoom.isFinite()) zoom else 1.6f
                 val selectedKey = selectedIcao24?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
 
+                val activeLocalAdsbUrl = localAdsbUrlProvider()?.trim()?.takeIf { it.isNotEmpty() }
                 val entryMonoMs = monoMs()
                 val movedLittle = !lastFocusLat.isNaN() &&
                     FlightGeodesic.haversineNm(lastFocusLat, lastFocusLon, safeFocusLat, safeFocusLon) < 40.0
                 val zoomUnchanged = !lastPolledZoom.isNaN() && kotlin.math.abs(safeZoom - lastPolledZoom) < 0.8f
                 val selectionUnchanged = selectedKey == lastSelectedKey
-                if (persistentFlights.size >= 10 && movedLittle && zoomUnchanged && selectionUnchanged &&
+                if (activeLocalAdsbUrl == null &&
+                    persistentFlights.size >= 10 && movedLittle && zoomUnchanged && selectionUnchanged &&
                     lastPollCompletedMonoMs > 0L && (entryMonoMs - lastPollCompletedMonoMs) < 3200L
                 ) {
                     val sortedCached = persistentFlights.values
@@ -359,6 +370,18 @@ class LiveAdsbFlightRepository(
                     val cycle = pollCounter.getAndIncrement()
                     val clampedLat = safeFocusLat.coerceIn(-78.0, 78.0)
                     val normLon = FlightGeodesic.normalizeLongitude(safeFocusLon)
+
+                    // 0. Optional home-LAN / VPN local SDR `aircraft.json` poll (non-blocking 2.2s timeout)
+                    val localSdrDeferred = async {
+                        if (activeLocalAdsbUrl != null) {
+                            LocalSdrAdsbClient.fetchLocalAircraftStates(
+                                rawUrl = activeLocalAdsbUrl,
+                                httpGetOverride = localSdrHttpGetOverride
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    }
 
                     // 1. Startup-only 1-shot OpenSky global bootstrap (allows up to 2 retries on cold-start offline code == -1)
                     val runOneShotOpenSkyBootstrap = initialOpenSkyBootstrapClaimed.compareAndSet(false, true)
@@ -462,11 +485,21 @@ class LiveAdsbFlightRepository(
                         emptyList()
                     }
 
+                    val localSdrFlights = localSdrDeferred.await()
                     val regionalAndGlobalCount = viewportFlights.size + openSkyList.size + roundRobinFlights.size
-                    val freshBatch = FlightDataParser.mergeFlightLists(
+                    val networkBatch = FlightDataParser.mergeFlightLists(
                         openSkyList,
                         viewportFlights + roundRobinFlights + selectedExtraList
                     )
+                    val freshBatch = if (localSdrFlights.isEmpty()) {
+                        networkBatch
+                    } else {
+                        FlightDataParser.mergeFlightLists(
+                            primaryGlobal = networkBatch,
+                            enrichedRegional = localSdrFlights,
+                            preferEnrichedPoseGraceSec = 15L
+                        )
+                    }
 
                     val nowMonoMs = monoMs()
                     val nowEpochSec = System.currentTimeMillis() / 1000L
@@ -597,7 +630,13 @@ class LiveAdsbFlightRepository(
         withContext(ioDispatcher) {
             val hex = icao24.trim().lowercase(Locale.US)
             if (hex.isBlank() || hex.startsWith("~")) return@withContext null
-            val fresh = adsbFiSerializedGet("https://opendata.adsb.fi/api/v2/icao/$hex", timeoutMs = 4500)
+            val activeLocalAdsbUrl = localAdsbUrlProvider()?.trim()?.takeIf { it.isNotEmpty() }
+            val localDirect = activeLocalAdsbUrl?.let { url ->
+                LocalSdrAdsbClient.fetchLocalAircraftStates(url, httpGetOverride = localSdrHttpGetOverride)
+                    .firstOrNull { it.icao24 == hex }
+            }
+            val fresh = localDirect
+                ?: adsbFiSerializedGet("https://opendata.adsb.fi/api/v2/icao/$hex", timeoutMs = 4500)
                 ?.let { FlightDataParser.parseAdsbLolStates(it) }
                 ?.firstOrNull()
                 ?: httpsGet("https://api.adsb.lol/v2/icao/$hex", timeoutMs = 4500)

@@ -18,6 +18,7 @@ import com.ren.worldflighttracker.domain.model.FlightStopoverBreak
 import com.ren.worldflighttracker.domain.model.GeoPoint
 import com.ren.worldflighttracker.domain.model.LiveAtcMiniSession
 import com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry
+import com.ren.worldflighttracker.domain.model.LocalSdrRadioSession
 import com.ren.worldflighttracker.domain.model.MetarWeather
 import com.ren.worldflighttracker.domain.model.NavTab
 import com.ren.worldflighttracker.domain.model.RegionFilter
@@ -60,6 +61,7 @@ data class FlightTrackerUiState(
     val activeTransmissionId: String? = null,
     val activeRadioMode: ActiveRadioMode = ActiveRadioMode.NONE,
     val liveAtcSession: LiveAtcMiniSession? = null,
+    val localSdrSession: LocalSdrRadioSession? = null,
     val loopSectorChatter: Boolean = false,
     val availableAudioRoutes: List<AudioRouteOption> = emptyList(),
     val selectedAudioRouteId: Int? = null,
@@ -106,9 +108,15 @@ data class FlightTrackerUiState(
                 return targetIcao to setOf(primaryRwy)
             }
         }
-        // 2. LiveATC AI radio transcripts scoped strictly to their originating airport (1 runway at a time)
+        // 2. LiveATC / Local SDR AI radio transcripts scoped strictly to their originating airport (1 runway at a time)
         if (liveAtcTranscripts.isNotEmpty()) {
-            val targetIcao = liveAtcSession?.airportIcao
+            val activeLocalIcao = if (activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM) {
+                localSdrSession?.airportIcao?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val targetIcao = activeLocalIcao
+                ?: liveAtcSession?.airportIcao
                 ?: liveAtcTranscripts.firstOrNull()?.airportIcao
                 ?: facilityContext?.airport?.icao
                 ?: destinationAirport?.icao

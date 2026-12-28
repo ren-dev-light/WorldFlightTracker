@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,6 +35,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -56,6 +62,7 @@ import com.ren.worldflighttracker.domain.model.FlightState
 import com.ren.worldflighttracker.domain.model.FlightStopoverBreak
 import com.ren.worldflighttracker.domain.model.LiveAtcMiniSession
 import com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry
+import com.ren.worldflighttracker.domain.model.LocalSdrRadioSession
 import com.ren.worldflighttracker.domain.model.MetarWeather
 import com.ren.worldflighttracker.domain.model.TranscriptThreadFilter
 import com.ren.worldflighttracker.domain.model.UiLanguage
@@ -75,6 +82,7 @@ fun AtcRadioConsolePane(
     selectedFlight: FlightState?,
     allFlights: List<FlightState> = emptyList(),
     liveAtcSession: LiveAtcMiniSession? = null,
+    localSdrSession: LocalSdrRadioSession? = null,
     liveAtcWebController: LiveAtcWebController? = null,
     selectedAirlineDisplay: String? = null,
     selectedCallsignIata: String? = null,
@@ -112,6 +120,8 @@ fun AtcRadioConsolePane(
     onToggleLiveAtcWebFrameDetails: (() -> Unit)? = null,
     onCloseLiveAtcSession: (() -> Unit)? = null,
     onLaunchLiveAtcExternal: (String) -> Unit,
+    onStartLocalSdrStream: ((AirportHub?) -> Unit)? = null,
+    onStopLocalSdrStream: ((Boolean) -> Unit)? = null,
     aiConfig: AiTranscriptionConfig = AiTranscriptionConfig(),
     aiTranscriberState: AiTranscriberState = AiTranscriberState.OFF,
     aiCaptureAudioLevel: Float = 0f,
@@ -147,8 +157,14 @@ fun AtcRadioConsolePane(
             val activeLiveAirport = liveAtcSession?.let {
                 it.airportHub ?: WorldAirportCatalog.findByIcao(it.airportIcao)
             }
-            if (activeLiveAirport != null || practicalBriefing != null) {
-                // Keep showing Pre-Flight Plan Card and/or In-Pane LiveATC Console when no live aircraft is selected
+            val activeLocalAirport = localSdrSession?.let {
+                it.airportHub ?: it.airportIcao.takeIf(String::isNotBlank)?.let(WorldAirportCatalog::findByIcao)
+            }
+            val preferLocalUnselectedCard = localSdrSession != null &&
+                (activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM || activeLiveAirport == null)
+
+            if (activeLiveAirport != null || localSdrSession != null || practicalBriefing != null) {
+                // Keep showing Pre-Flight Plan Card and/or In-Pane LiveATC / Local SDR Console when no live aircraft is selected
                 Row(modifier = Modifier.fillMaxSize()) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -172,7 +188,65 @@ fun AtcRadioConsolePane(
                                 onCloseStandalonePreFlight = onClearPreFlightBriefing
                             )
                         }
-                        if (activeLiveAirport != null) {
+                        if (preferLocalUnselectedCard) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(14.dp)
+                                ) {
+                                    Text(
+                                        text = "REAL LIVE ATC · ${localSdrSession.airportDisplayName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (activeLocalAirport != null) {
+                                        AirportRunwaySummaryBar(
+                                            airport = activeLocalAirport,
+                                            highlightedRunwayIdents = highlightedRunwayIdents,
+                                            onZoomToRunways = onFocusAirportRunways?.let { cb -> { cb(activeLocalAirport) } }
+                                        )
+                                    }
+                                    LocalSdrInPaneConsoleSection(
+                                        localSdrConfig = aiConfig.localSdr,
+                                        session = localSdrSession,
+                                        fallbackAirport = activeLocalAirport,
+                                        onStartStream = { hub -> onStartLocalSdrStream?.invoke(hub) },
+                                        onStopStream = { close -> onStopLocalSdrStream?.invoke(close) }
+                                    )
+                                    LiveAtcAiTranscriptionSection(
+                                        aiConfig = aiConfig,
+                                        transcriberState = aiTranscriberState,
+                                        audioLevel = aiCaptureAudioLevel,
+                                        recordingElapsedSec = aiRecordingElapsedSec,
+                                        inFlightAiCount = aiInFlightCount,
+                                        errorMessage = aiTranscriberError,
+                                        lastActivityNote = aiLastActivityNote,
+                                        transcripts = liveAtcTranscripts,
+                                        activeThreadFilter = activeTranscriptFilter,
+                                        onToggleTranscriptThread = { onToggleTranscriptFilter?.invoke(it) },
+                                        onClearTranscriptThread = { onClearTranscriptFilter?.invoke() },
+                                        onToggleTranscription = { onToggleAiTranscription?.invoke() },
+                                        onOpenAiSettings = { onOpenAiSettings?.invoke() },
+                                        onClearTranscripts = { onClearLiveAtcTranscripts?.invoke() },
+                                        onSelectFlightOnRadar = { icao24 -> onSelectFlightFromGuide?.invoke(icao24) }
+                                    )
+                                }
+                            }
+                            if (activeLocalAirport != null) {
+                                NearbyRadioCallsignGuideSection(
+                                    referenceAirport = activeLocalAirport,
+                                    selectedIcao24 = null,
+                                    allFlights = allFlights,
+                                    onSelectFlight = { icao24 -> onSelectFlightFromGuide?.invoke(icao24) },
+                                    onTextFocusChanged = onTextFocusChanged
+                                )
+                            }
+                        } else if (activeLiveAirport != null) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainer,
                                 shape = RoundedCornerShape(16.dp),
@@ -300,6 +374,27 @@ fun AtcRadioConsolePane(
                         )
                     }
                 }
+                if (aiConfig.localSdr.hasActiveAirbandStream && onStartLocalSdrStream != null) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { onStartLocalSdrStream(null) },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .testTag("empty_pane_start_local_sdr_button")
+                    ) {
+                        Icon(Icons.Default.Router, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            tr(
+                                "▶ ローカルSDR無線を再生 (Experimental)",
+                                "▶ Play Local SDR Radio (Experimental)"
+                            )
+                        )
+                    }
+                }
             }
             return@Surface
         }
@@ -317,12 +412,14 @@ fun AtcRadioConsolePane(
                 val bannerContainerColor = when (activeRadioMode) {
                     ActiveRadioMode.NONE -> MaterialTheme.colorScheme.surfaceContainer
                     ActiveRadioMode.SIMULATED_ATC -> MaterialTheme.colorScheme.tertiaryContainer
-                    ActiveRadioMode.LIVE_ATC_EXTERNAL -> MaterialTheme.colorScheme.primaryContainer
+                    ActiveRadioMode.LIVE_ATC_EXTERNAL,
+                    ActiveRadioMode.LOCAL_SDR_STREAM -> MaterialTheme.colorScheme.primaryContainer
                 }
                 val bannerContentColor = when (activeRadioMode) {
                     ActiveRadioMode.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
                     ActiveRadioMode.SIMULATED_ATC -> MaterialTheme.colorScheme.onTertiaryContainer
-                    ActiveRadioMode.LIVE_ATC_EXTERNAL -> MaterialTheme.colorScheme.onPrimaryContainer
+                    ActiveRadioMode.LIVE_ATC_EXTERNAL,
+                    ActiveRadioMode.LOCAL_SDR_STREAM -> MaterialTheme.colorScheme.onPrimaryContainer
                 }
 
                 Surface(
@@ -421,7 +518,9 @@ fun AtcRadioConsolePane(
                     onSelectAudioRoute = onSelectAudioRoute
                 )
 
-                // 4. Mode A Card: Real Live ATC Stream (LiveATC.net) + AI Real-Time Transcription
+                // 4. Mode A Card: Real Live ATC Stream (LiveATC.net / Optional Local SDR) + AI Real-Time Transcription
+                val hasLocalSdrStream = aiConfig.localSdr.hasActiveAirbandStream
+                val hasAnyRealAtcStream = (facilityContext?.isLiveAtcAvailable == true) || hasLocalSdrStream
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(16.dp),
@@ -434,7 +533,7 @@ fun AtcRadioConsolePane(
                         modifier = Modifier.padding(14.dp)
                     ) {
                         Surface(
-                            color = if (facilityContext?.isLiveAtcAvailable == true) {
+                            color = if (hasAnyRealAtcStream) {
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant
@@ -442,13 +541,20 @@ fun AtcRadioConsolePane(
                             shape = CircleShape
                         ) {
                             Text(
-                                text = tr(
-                                    "REAL LIVE ATC · 実物無線 (LiveATC.net)",
-                                    "REAL LIVE ATC · LIVE STREAM (LiveATC.net)"
-                                ),
+                                text = if (hasLocalSdrStream) {
+                                    tr(
+                                        "REAL LIVE ATC · 実物無線 (LiveATC / Local SDR)",
+                                        "REAL LIVE ATC · LIVE STREAM (LiveATC / Local SDR)"
+                                    )
+                                } else {
+                                    tr(
+                                        "REAL LIVE ATC · 実物無線 (LiveATC.net)",
+                                        "REAL LIVE ATC · LIVE STREAM (LiveATC.net)"
+                                    )
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (facilityContext?.isLiveAtcAvailable == true) {
+                                color = if (hasAnyRealAtcStream) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -477,26 +583,87 @@ fun AtcRadioConsolePane(
                                 facilityContext.distanceNm,
                                 lang
                             )
+                            var preferLocalSourceInDualCard by rememberSaveable(
+                                facilityContext.airport.icao,
+                                hasLocalSdrStream
+                            ) {
+                                mutableStateOf(activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM)
+                            }
+                            LaunchedEffect(activeRadioMode) {
+                                if (activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM) {
+                                    preferLocalSourceInDualCard = true
+                                } else if (activeRadioMode == ActiveRadioMode.LIVE_ATC_EXTERNAL) {
+                                    preferLocalSourceInDualCard = false
+                                }
+                            }
 
                             if (facilityContext.isLiveAtcAvailable && facilityContext.liveAtcUrl != null) {
-                                LiveAtcInPaneConsoleSection(
-                                    airport = facilityContext.airport,
-                                    liveAtcUrl = facilityContext.liveAtcUrl,
-                                    recommendedHintJa = recHint,
-                                    session = liveAtcSession,
-                                    controller = liveAtcWebController,
-                                    onStartForAirport = { hub, url ->
-                                        if (onOpenLiveAtcMiniPlayer != null) {
-                                            onOpenLiveAtcMiniPlayer(hub, url)
-                                        } else {
-                                            onLaunchLiveAtcExternal(url)
-                                        }
+                                if (hasLocalSdrStream) {
+                                    RealAtcSourceSwitcherChips(
+                                        isLocalSdrSelected = preferLocalSourceInDualCard,
+                                        onSelectLiveAtcSource = { preferLocalSourceInDualCard = false },
+                                        onSelectLocalSdrSource = { preferLocalSourceInDualCard = true }
+                                    )
+                                }
+                                if (hasLocalSdrStream && preferLocalSourceInDualCard) {
+                                    LocalSdrInPaneConsoleSection(
+                                        localSdrConfig = aiConfig.localSdr,
+                                        session = localSdrSession,
+                                        fallbackAirport = facilityContext.airport,
+                                        onStartStream = { hub ->
+                                            liveAtcWebController?.setPlaybackPaused(true)
+                                            onStartLocalSdrStream?.invoke(hub)
+                                        },
+                                        onStopStream = { close -> onStopLocalSdrStream?.invoke(close) }
+                                    )
+                                } else {
+                                    LiveAtcInPaneConsoleSection(
+                                        airport = facilityContext.airport,
+                                        liveAtcUrl = facilityContext.liveAtcUrl,
+                                        recommendedHintJa = recHint,
+                                        session = liveAtcSession,
+                                        controller = liveAtcWebController,
+                                        onStartForAirport = { hub, url ->
+                                            if (onOpenLiveAtcMiniPlayer != null) {
+                                                onOpenLiveAtcMiniPlayer(hub, url)
+                                            } else {
+                                                onLaunchLiveAtcExternal(url)
+                                            }
+                                        },
+                                        onSelectChannel = { chId -> onSelectLiveAtcChannel?.invoke(chId) },
+                                        onSetPaused = { paused -> onSetLiveAtcPaused?.invoke(paused) },
+                                        onToggleWebFrameDetails = { onToggleLiveAtcWebFrameDetails?.invoke() },
+                                        onDisconnect = { onCloseLiveAtcSession?.invoke() },
+                                        onOpenExternalBrowser = onLaunchLiveAtcExternal
+                                    )
+                                }
+                                LiveAtcAiTranscriptionSection(
+                                    aiConfig = aiConfig,
+                                    transcriberState = aiTranscriberState,
+                                    audioLevel = aiCaptureAudioLevel,
+                                    recordingElapsedSec = aiRecordingElapsedSec,
+                                    inFlightAiCount = aiInFlightCount,
+                                    errorMessage = aiTranscriberError,
+                                    lastActivityNote = aiLastActivityNote,
+                                    transcripts = liveAtcTranscripts,
+                                    activeThreadFilter = activeTranscriptFilter,
+                                    onToggleTranscriptThread = { onToggleTranscriptFilter?.invoke(it) },
+                                    onClearTranscriptThread = { onClearTranscriptFilter?.invoke() },
+                                    onToggleTranscription = { onToggleAiTranscription?.invoke() },
+                                    onOpenAiSettings = { onOpenAiSettings?.invoke() },
+                                    onClearTranscripts = { onClearLiveAtcTranscripts?.invoke() },
+                                    onSelectFlightOnRadar = { icao24 -> onSelectFlightFromGuide?.invoke(icao24) }
+                                )
+                            } else if (hasLocalSdrStream) {
+                                LocalSdrInPaneConsoleSection(
+                                    localSdrConfig = aiConfig.localSdr,
+                                    session = localSdrSession,
+                                    fallbackAirport = facilityContext.airport,
+                                    onStartStream = { hub ->
+                                        liveAtcWebController?.setPlaybackPaused(true)
+                                        onStartLocalSdrStream?.invoke(hub)
                                     },
-                                    onSelectChannel = { chId -> onSelectLiveAtcChannel?.invoke(chId) },
-                                    onSetPaused = { paused -> onSetLiveAtcPaused?.invoke(paused) },
-                                    onToggleWebFrameDetails = { onToggleLiveAtcWebFrameDetails?.invoke() },
-                                    onDisconnect = { onCloseLiveAtcSession?.invoke() },
-                                    onOpenExternalBrowser = onLaunchLiveAtcExternal
+                                    onStopStream = { close -> onStopLocalSdrStream?.invoke(close) }
                                 )
                                 LiveAtcAiTranscriptionSection(
                                     aiConfig = aiConfig,

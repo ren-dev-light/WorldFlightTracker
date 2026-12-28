@@ -391,6 +391,12 @@ class AndroidVhfAtcAudioEngine(context: Context) : AtcAudioEngine {
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .apply {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            // Never allow synthesized Simulated ATC TTS to be captured into real-radio AI transcription
+                            setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+                        }
+                    }
                     .build()
             )
             .setAudioFormat(

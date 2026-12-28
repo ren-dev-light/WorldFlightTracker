@@ -60,6 +60,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.ren.worldflighttracker.data.AiTranscriptionConfig
 import com.ren.worldflighttracker.domain.model.AiProvider
 import com.ren.worldflighttracker.domain.model.AiTargetLanguage
+import com.ren.worldflighttracker.domain.model.LocalSdrConfig
 import com.ren.worldflighttracker.ui.LocalUiLanguage
 import com.ren.worldflighttracker.ui.tr
 
@@ -76,7 +77,7 @@ fun AiTranscriptionSettingsDialog(
     currentConfig: AiTranscriptionConfig,
     hasKeyForProvider: (AiProvider) -> Boolean,
     maskedKeyForProvider: (AiProvider) -> String,
-    onSave: (AiProvider, AiTargetLanguage, String?, String?) -> Unit,
+    onSave: (AiProvider, AiTargetLanguage, String?, String?, LocalSdrConfig) -> Unit,
     onClearKey: (AiProvider) -> Unit,
     onClearScheduleKey: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -89,6 +90,18 @@ fun AiTranscriptionSettingsDialog(
     var showKeyPlain by remember { mutableStateOf(false) }
     var scheduleKeyInput by remember { mutableStateOf("") }
     var showScheduleKeyPlain by remember { mutableStateOf(false) }
+    var localSdrEnabled by rememberSaveable(currentConfig.localSdr.enabled) {
+        mutableStateOf(currentConfig.localSdr.enabled)
+    }
+    var localAdsbJsonUrl by rememberSaveable(currentConfig.localSdr.adsbJsonUrl) {
+        mutableStateOf(currentConfig.localSdr.adsbJsonUrl)
+    }
+    var localAirbandUrl by rememberSaveable(currentConfig.localSdr.airbandStreamUrl) {
+        mutableStateOf(currentConfig.localSdr.airbandStreamUrl)
+    }
+    var localAirbandIcao by rememberSaveable(currentConfig.localSdr.airbandAirportIcao) {
+        mutableStateOf(currentConfig.localSdr.airbandAirportIcao)
+    }
 
     val existingSavedForSelected = hasKeyForProvider(selectedProvider)
     val maskedPreview = maskedKeyForProvider(selectedProvider)
@@ -438,6 +451,21 @@ fun AiTranscriptionSettingsDialog(
                         .testTag("schedule_api_key_input")
                 )
 
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                // 5. Experimental Local SDR Receiver Integration (Raspberry Pi / PC over Wi-Fi/LAN)
+                LocalSdrExperimentalSettingsSection(
+                    enabled = localSdrEnabled,
+                    adsbJsonUrl = localAdsbJsonUrl,
+                    airbandStreamUrl = localAirbandUrl,
+                    airbandAirportIcao = localAirbandIcao,
+                    onEnabledChanged = { localSdrEnabled = it },
+                    onAdsbJsonUrlChanged = { localAdsbJsonUrl = it },
+                    onAirbandStreamUrlChanged = { localAirbandUrl = it },
+                    onAirbandAirportIcaoChanged = { localAirbandIcao = it },
+                    onTextFocusChanged = onTextFocusChanged
+                )
+
                 Spacer(Modifier.height(4.dp))
                 Row(
                     horizontalArrangement = Arrangement.End,
@@ -463,7 +491,13 @@ fun AiTranscriptionSettingsDialog(
                                 selectedProvider,
                                 selectedLanguage,
                                 apiKeyInput.takeIf { it.isNotBlank() },
-                                scheduleKeyInput.takeIf { it.isNotBlank() }
+                                scheduleKeyInput.takeIf { it.isNotBlank() },
+                                LocalSdrConfig(
+                                    enabled = localSdrEnabled,
+                                    adsbJsonUrl = localAdsbJsonUrl.trim(),
+                                    airbandStreamUrl = localAirbandUrl.trim(),
+                                    airbandAirportIcao = localAirbandIcao.trim()
+                                )
                             )
                             onDismiss()
                         },

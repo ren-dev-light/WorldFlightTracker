@@ -255,10 +255,54 @@ data class AtcFacilityContext(
 enum class ActiveRadioMode(val badgeLabelJa: String, val badgeLabelEn: String) {
     NONE("停止中", "Idle"),
     SIMULATED_ATC("再現ATC再生中 (アプリ内シミュレート音声)", "Simulated ATC Playing (In-App VHF Synth)"),
-    LIVE_ATC_EXTERNAL("LiveATC実物配信 受信中", "LiveATC Real Stream Active");
+    LIVE_ATC_EXTERNAL("LiveATC実物配信 受信中", "LiveATC Real Stream Active"),
+    LOCAL_SDR_STREAM("ローカルSDR無線 受信中", "Local SDR Stream Active");
 
     fun badgeLabel(lang: UiLanguage): String = if (lang == UiLanguage.EN) badgeLabelEn else badgeLabelJa
 }
+
+/**
+ * User-configured experimental home LAN / VPN SDR receiver endpoints (e.g., Raspberry Pi or PC
+ * running `readsb` / `dump1090` for 1090 MHz ADS-B JSON and/or `RTLSDR-Airband` Icecast audio).
+ */
+@Serializable
+data class LocalSdrConfig(
+    val enabled: Boolean = false,
+    val adsbJsonUrl: String = "",
+    val airbandStreamUrl: String = "",
+    val airbandAirportIcao: String = ""
+) {
+    val normalizedAirportIcao: String
+        get() = airbandAirportIcao.trim().uppercase(Locale.US)
+
+    val hasActiveAdsbJson: Boolean
+        get() = enabled && adsbJsonUrl.isNotBlank()
+
+    val hasActiveAirbandStream: Boolean
+        get() = enabled && airbandStreamUrl.isNotBlank()
+}
+
+enum class LocalSdrPlaybackStatus(val badgeLabelJa: String, val badgeLabelEn: String) {
+    IDLE("待機中", "Standby"),
+    CONNECTING("ローカルSDR無線に接続中...", "Connecting to local SDR stream..."),
+    PLAYING("ローカルSDR無線 受信中", "Local SDR Radio Streaming"),
+    PAUSED("停止中", "Stopped"),
+    ERROR("ローカルSDR接続エラー (URL・同一Wi-Fiを確認)", "Local SDR unreachable (check URL / Wi-Fi)");
+
+    fun badgeLabel(lang: UiLanguage): String = if (lang == UiLanguage.EN) badgeLabelEn else badgeLabelJa
+}
+
+/**
+ * Active or standby playback state for the user's local SDR VHF airband audio stream.
+ */
+data class LocalSdrRadioSession(
+    val streamUrl: String,
+    val airportIcao: String,
+    val airportDisplayName: String,
+    val airportHub: AirportHub? = null,
+    val status: LocalSdrPlaybackStatus = LocalSdrPlaybackStatus.IDLE,
+    val errorDetail: String? = null
+)
 
 enum class LiveAtcPlaybackStatus(val badgeLabelJa: String, val badgeLabelEn: String) {
     IDLE("待機中", "Standby"),

@@ -656,4 +656,80 @@ class FlightRepositoryTest {
             java.util.Locale.setDefault(prevLocale)
         }
     }
+
+    @Test
+    fun localSdrAdsbClient_validatesSecurityParsesLegacyDump1090AndPrioritizesLocalTelemetry() {
+        // 1) Security & scheme checks matching res/xml/network_security_config.xml
+        assertTrue(com.ren.worldflighttracker.data.LocalSdrAdsbClient.isAllowedLocalSdrUrl("http://raspberrypi.local:8080/data/aircraft.json"))
+        assertTrue(com.ren.worldflighttracker.data.LocalSdrAdsbClient.isAllowedLocalSdrUrl("http://piaware.lan:8080/aircraft.json"))
+        assertTrue(com.ren.worldflighttracker.data.LocalSdrAdsbClient.isAllowedLocalSdrUrl("http://localhost:8080/data/aircraft.json"))
+        assertTrue(com.ren.worldflighttracker.data.LocalSdrAdsbClient.isAllowedLocalSdrUrl("https://pi.tailnet-1234.ts.net/data/aircraft.json"))
+        assertEquals(false, com.ren.worldflighttracker.data.LocalSdrAdsbClient.isAllowedLocalSdrUrl("file:///etc/passwd"))
+        assertEquals(false, com.ren.worldflighttracker.data.LocalSdrAdsbClient.isAllowedLocalSdrUrl("javascript:alert(1)"))
+        assertEquals(false, com.ren.worldflighttracker.data.LocalSdrAdsbClient.isAllowedLocalSdrUrl("http://192.168.1.50:8080/data/aircraft.json"))
+        assertTrue(com.ren.worldflighttracker.data.LocalSdrAdsbClient.usesBlockedCleartextNumericIp("http://192.168.1.50:8080/data/aircraft.json"))
+        assertEquals(false, com.ren.worldflighttracker.data.LocalSdrAdsbClient.usesBlockedCleartextNumericIp("http://raspberrypi.local:8080/data/aircraft.json"))
+
+        // 2) Legacy dump1090 ("altitude", "speed", "vert_rate", "seen") + modern readsb ("alt_baro", "gs", "seen_pos")
+        val mockDump1090Payload = """
+            {
+              "now": 1798490000.0,
+              "aircraft": [
+                {
+                  "hex": "86d12a",
+                  "flight": "ANA852  ",
+                  "lat": 35.5412,
+                  "lon": 139.7824,
+                  "altitude": 850,
+                  "speed": 138.2,
+                  "track": 337.0,
+                  "vert_rate": -680,
+                  "squawk": "2145",
+                  "seen": 0.4
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedLocal = com.ren.worldflighttracker.data.LocalSdrAdsbClient.fetchLocalAircraftStates(
+            rawUrl = "http://raspberrypi.local:8080/data/aircraft.json",
+            httpGetOverride = { _, _ -> mockDump1090Payload }
+        )
+        assertEquals(1, parsedLocal.size)
+        val localAna = parsedLocal.single()
+        assertEquals("86d12a", localAna.icao24)
+        assertEquals("ANA852", localAna.callsign)
+        assertEquals(850, localAna.altitudeFeet)
+        assertEquals(138, localAna.groundSpeedKnots)
+        assertEquals(-680, localAna.verticalRateFpm)
+
+        // 3) Merging local antenna packet (even if Pi clock is 4s behind internet server) prioritizes local
+        //    zero-latency position/altitude while preserving internet aircraftType / registration / owner!
+        val internetAna = FlightState(
+            icao24 = "86d12a",
+            callsign = "ANA852",
+            originCountry = "Japan",
+            latitude = 35.5100,
+            longitude = 139.8050,
+            altitudeFeet = 1400,
+            groundSpeedKnots = 150,
+            headingDeg = 336f,
+            verticalRateFpm = -700,
+            onGround = false,
+            registration = "JA814A",
+            aircraftType = "B788",
+            aircraftDescription = "BOEING 787-8",
+            registeredOwner = "All Nippon Airways",
+            positionTimestampSec = 1_798_490_004L
+        )
+        val merged = com.ren.worldflighttracker.data.FlightDataParser.mergeFlightLists(
+            primaryGlobal = listOf(internetAna),
+            enrichedRegional = parsedLocal,
+            preferEnrichedPoseGraceSec = 15L
+        ).single()
+        assertEquals("Local direct antenna altitude must take priority", 850, merged.altitudeFeet)
+        assertEquals(35.5412, merged.latitude, 1e-4)
+        assertEquals("Internet registration must be preserved when local dump1090 omits it", "JA814A", merged.registration)
+        assertEquals("B788", merged.aircraftType)
+        assertEquals("All Nippon Airways", merged.registeredOwner)
+    }
 }

@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -1068,6 +1069,69 @@ class AdaptiveFlightTrackerUiTest {
         composeRule.waitForIdle()
         assertEquals(true, vm.uiState.value.showPriorFlightLegs)
         composeRule.onNodeWithText("休憩前の航跡 ON").assertIsDisplayed()
+        assertAllInteractiveTargetsAtLeast48Dp()
+    }
+
+    @Test
+    @Config(qualifiers = "w1440dp-h900dp")
+    fun localSdrExperimentalUi_rendersSettingsRestrictedHanedaPlayAndDualSourceSwitcherCleanly() {
+        val vm = buildSeededViewModel()
+        composeRule.setContent {
+            WorldFlightTrackerApp(
+                viewModel = vm,
+                enableRealtimeMotion = false
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1) Open Settings dialog -> expand Experimental Local SDR section -> verify numeric IP hint & save .local URLs
+        composeRule.onNodeWithTag("open_ai_settings_toolbar_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("local_sdr_expand_header").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        val adsbInput = composeRule.onNode(hasTestTag("local_sdr_adsb_url_input") and hasSetTextAction())
+        adsbInput.performScrollTo().performTextInput("http://192.168.1.50:8080/data/aircraft.json")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("local_sdr_numeric_ip_warning").performScrollTo().assertIsDisplayed()
+
+        adsbInput.performTextReplacement("http://raspberrypi.local:8080/data/aircraft.json")
+        val airbandInput = composeRule.onNode(hasTestTag("local_sdr_airband_url_input") and hasSetTextAction())
+        airbandInput.performScrollTo().performTextInput("http://raspberrypi.local:8000/rjtt_twr.mp3")
+        composeRule.onNodeWithTag("local_sdr_enable_switch").performScrollTo().performClick()
+        val keyField = composeRule.onNode(hasTestTag("ai_api_key_input") and hasSetTextAction())
+        keyField.performScrollTo().performTextInput("AIzaSyTestLocalSdrKey12345")
+        composeRule.onNodeWithTag("save_ai_settings_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(vm.uiState.value.aiConfig.localSdr.hasActiveAirbandStream)
+
+        // 2) Select Haneda (RJTT, LiveATC restricted) flight JAL495 ("851936") -> Local SDR play button + single AI Transcription box appear!
+        vm.selectFlight("851936")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("local_sdr_in_pane_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_ai_transcription_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("local_sdr_play_stop_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            com.ren.worldflighttracker.domain.model.ActiveRadioMode.LOCAL_SDR_STREAM,
+            vm.uiState.value.activeRadioMode
+        )
+
+        // 3) Select JFK (KJFK, LiveATC available) flight DAL402 ("a12345") -> Dual source switcher chips appear inside the single REAL LIVE ATC card!
+        vm.selectFlight("a12345")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("real_atc_source_switcher").performScrollTo().assertIsDisplayed()
+        assertEquals(
+            "Only 1 AI transcription section must ever exist in the right pane",
+            1,
+            composeRule.onAllNodesWithTag("toggle_ai_transcription_button").fetchSemanticsNodes().size
+        )
+
+        // Switch source chip to LiveATC.net feed inside the same card
+        composeRule.onNodeWithTag("real_atc_source_chip_liveatc").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_atc_in_pane_section").performScrollTo().assertIsDisplayed()
         assertAllInteractiveTargetsAtLeast48Dp()
     }
 }

@@ -185,7 +185,7 @@ object FlightDataParser {
             val lon = obj["lon"].asDouble() ?: continue
             if (lat !in -89.999..89.999 || lon !in -180.0..180.0) continue
 
-            val rawSeenPos = obj["seen_pos"].asDouble() ?: 0.0
+            val rawSeenPos = obj["seen_pos"].asDouble() ?: obj["seen"].asDouble() ?: 0.0
             if (rawSeenPos > 300.0) continue
 
             val callsign = obj["flight"].asString()?.trim().orEmpty()
@@ -195,19 +195,20 @@ object FlightDataParser {
             val ownOp = obj["ownOp"].asString()?.trim()
             val dbFlags = obj["dbFlags"].asInt() ?: 0
             val isMilOrGov = (dbFlags and 1) != 0
-            val rawAltBaro = obj["alt_baro"]
+            val rawAltBaro = obj["alt_baro"] ?: obj["altitude"]
             val isGround = rawAltBaro.asString()?.trim()?.equals("ground", ignoreCase = true) == true
             val altFeet = if (isGround) {
                 0
             } else {
                 rawAltBaro.asInt() ?: obj["alt_geom"].asInt() ?: 0
             }
-            val gsKnots = (obj["gs"].asDouble() ?: 0.0).roundToInt().coerceIn(0, 2_200)
+            val gsKnots = (obj["gs"].asDouble() ?: obj["speed"].asDouble() ?: 0.0).roundToInt().coerceIn(0, 2_200)
             val heading = obj["track"].asFloat()
                 ?: obj["true_heading"].asFloat()
                 ?: obj["mag_heading"].asFloat()
                 ?: 0f
-            val vertRate = (obj["baro_rate"].asInt() ?: obj["geom_rate"].asInt() ?: 0).coerceIn(-30_000, 30_000)
+            val vertRate = (obj["baro_rate"].asInt() ?: obj["geom_rate"].asInt() ?: obj["vert_rate"].asInt() ?: 0)
+                .coerceIn(-30_000, 30_000)
             val seenPosAgeSec = rawSeenPos.coerceIn(0.0, 300.0).roundToInt()
             val posTimeSec = (nowSec - seenPosAgeSec).coerceAtLeast(1L)
 
@@ -496,7 +497,8 @@ object FlightDataParser {
      */
     fun mergeFlightLists(
         primaryGlobal: List<FlightState>,
-        enrichedRegional: List<FlightState>
+        enrichedRegional: List<FlightState>,
+        preferEnrichedPoseGraceSec: Long = 0L
     ): List<FlightState> {
         val merged = LinkedHashMap<String, FlightState>(primaryGlobal.size + enrichedRegional.size)
         for (flight in primaryGlobal) {
@@ -507,7 +509,7 @@ object FlightDataParser {
             if (existing == null) {
                 merged[rich.icao24] = rich
             } else {
-                val useRichPosition = rich.positionTimestampSec >= existing.positionTimestampSec ||
+                val useRichPosition = (rich.positionTimestampSec + preferEnrichedPoseGraceSec) >= existing.positionTimestampSec ||
                     existing.positionTimestampSec == 0L
                 val posSource = if (useRichPosition) rich else existing
                 merged[rich.icao24] = posSource.copy(

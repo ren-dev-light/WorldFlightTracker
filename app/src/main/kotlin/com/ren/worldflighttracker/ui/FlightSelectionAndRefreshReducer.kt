@@ -13,6 +13,7 @@ import com.ren.worldflighttracker.domain.model.AircraftRegistryProfile
 import com.ren.worldflighttracker.domain.model.FlightRouteInfo
 import com.ren.worldflighttracker.domain.model.FlightState
 import com.ren.worldflighttracker.domain.model.LiveAtcPlaybackStatus
+import com.ren.worldflighttracker.domain.model.LocalSdrPlaybackStatus
 import com.ren.worldflighttracker.domain.model.MetarWeather
 import com.ren.worldflighttracker.domain.model.TrackPoint
 import kotlin.math.abs
@@ -31,6 +32,12 @@ internal object FlightSelectionAndRefreshReducer {
         return !s.isPausedByUser &&
             s.playbackStatus != LiveAtcPlaybackStatus.PAUSED &&
             s.playbackStatus != LiveAtcPlaybackStatus.NO_FEED_AT_AIRPORT
+    }
+
+    private fun hasActiveLocalSdrAudio(prev: FlightTrackerUiState): Boolean {
+        val s = prev.localSdrSession ?: return false
+        return s.status == LocalSdrPlaybackStatus.CONNECTING ||
+            s.status == LocalSdrPlaybackStatus.PLAYING
     }
 
     /**
@@ -306,10 +313,10 @@ internal object FlightSelectionAndRefreshReducer {
                 prev.regionFilter,
                 selectedIcao24 = null
             ),
-            activeRadioMode = if (hasActiveLiveAtcAudio(prev)) {
-                ActiveRadioMode.LIVE_ATC_EXTERNAL
-            } else {
-                ActiveRadioMode.NONE
+            activeRadioMode = when {
+                hasActiveLocalSdrAudio(prev) -> ActiveRadioMode.LOCAL_SDR_STREAM
+                hasActiveLiveAtcAudio(prev) -> ActiveRadioMode.LIVE_ATC_EXTERNAL
+                else -> ActiveRadioMode.NONE
             }
         )
 
@@ -406,10 +413,10 @@ internal object FlightSelectionAndRefreshReducer {
                     existing
                 }
             },
-            activeRadioMode = if (hasActiveLiveAtcAudio(prev)) {
-                ActiveRadioMode.LIVE_ATC_EXTERNAL
-            } else {
-                ActiveRadioMode.NONE
+            activeRadioMode = when {
+                hasActiveLocalSdrAudio(prev) -> ActiveRadioMode.LOCAL_SDR_STREAM
+                hasActiveLiveAtcAudio(prev) -> ActiveRadioMode.LIVE_ATC_EXTERNAL
+                else -> ActiveRadioMode.NONE
             }
         )
     }

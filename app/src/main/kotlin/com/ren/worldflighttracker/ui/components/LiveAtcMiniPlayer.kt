@@ -591,6 +591,7 @@ fun LiveAtcRootKeepAliveAndHiddenPanePill(
     isInlineWebFrameMountedInRightPane: Boolean,
     onSetPaused: (Boolean) -> Unit,
     onDisconnect: () -> Unit,
+    suppressHiddenPill: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (session != null && !isInlineWebFrameMountedInRightPane) {
@@ -602,7 +603,11 @@ fun LiveAtcRootKeepAliveAndHiddenPanePill(
         }
     }
 
-    if (session != null && !isRightAtcPaneVisible && session.playbackStatus != LiveAtcPlaybackStatus.NO_FEED_AT_AIRPORT) {
+    if (!suppressHiddenPill &&
+        session != null &&
+        !isRightAtcPaneVisible &&
+        session.playbackStatus != LiveAtcPlaybackStatus.NO_FEED_AT_AIRPORT
+    ) {
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer,
             shape = CircleShape,
