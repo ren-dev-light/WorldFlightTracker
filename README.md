@@ -18,16 +18,18 @@ When an ATC controller or pilot speaks on the tuned `LiveATC.net` feed, `WorldFl
 ![KLAX LiveATC AI Transcription & Runway 24L Highlight](docs/screenshots/02-liveatc-ai-runway-en.jpg)
 
 ### 2. Practical Travel Diagnostics, Schedule/Gate Verification & Terminal Walking Guides
-Select any commercial airliner (or search an upcoming flight number before departure) to view live landing ETA in destination local time, departure/arrival METAR weather checks, surface runway-queue congestion diagnostics, terminal/gate walking times, and optional free BYOK timetable/gate numbers (`Dep: T3 · Gate D02`).
+Select any commercial airliner (or search an upcoming flight number before departure) to view live landing ETA in destination local time, departure/arrival METAR weather checks, surface runway-queue congestion diagnostics, terminal/gate walking times, and optional free AirLabs timetable/gate numbers (`Dep: T3 · Gate D02`).
 
-![Verified Route, On-Time Gate Briefing & Ocean Departure Turn](docs/screenshots/03-practical-schedule-gate.jpg)
-
-![Expanded Airport Terminal, Gate Walk & Transfer Guide](docs/screenshots/03b-terminal-walk-guide.jpg)
+| Verified Route, On-Time Gate Briefing & Departure Turn | Airport Terminal, Gate Walk & Transfer Guide |
+| :---: | :---: |
+| ![Verified Route, On-Time Gate Briefing & Ocean Departure Turn](docs/screenshots/03-practical-schedule-gate.jpg) | ![Expanded Airport Terminal, Gate Walk & Transfer Guide](docs/screenshots/03b-terminal-walk-guide.jpg) |
 
 ### 3. Rotorcraft / Helicopter Intelligence, Agency Ownership & Multi-Shift Track History
-Helicopters render with a dedicated spinning 4-blade rotor silhouette, exact 1:1 GPS orbit tracks, automatic public-registry owner & model lookup (`ORANGE COUNTY SHERIFF'S DEPARTMENT`, `Aerospatiale AS-350 Ecureuil [AS50]`), and color-coded multi-shift history separating earlier flight legs (purple + `⏸ 5m stop` landing pins) from the current active patrol leg (cyan).
+Helicopters render with a dedicated spinning 4-blade rotor silhouette, exact 1:1 GPS orbit tracks, automatic public-registry owner & model lookup (`PASADENA POLICE DEPARTMENT`, `ORANGE COUNTY SHERIFF'S DEPARTMENT`), and color-coded multi-shift history separating earlier flight legs (purple + `⏸ 5m stop` landing pins) from the current active patrol leg (cyan).
 
-![Helicopter Multi-Shift Patrol, Stopover Pins & Sheriff Ownership](docs/screenshots/04-helicopter-shift-patrol-en.jpg)
+| Live Tactical Patrol Orbits (`N224KB` · Pasadena PD) | Multi-Shift Stopover History (`N183SD` · Purple Prior Legs) |
+| :---: | :---: |
+| ![Pasadena Police Helicopter Concentric Patrol Orbits](docs/screenshots/04b-helicopter-police-orbit-en.jpg) | ![Helicopter Multi-Shift Patrol, Stopover Pins & Sheriff Ownership](docs/screenshots/04-helicopter-shift-patrol-en.jpg) |
 
 ---
 

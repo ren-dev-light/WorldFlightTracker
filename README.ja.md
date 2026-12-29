@@ -18,16 +18,18 @@
 ![KLAX LiveATC AIリアルタイム文字起こしと滑走路24Lハイライト（日本語UI）](docs/screenshots/02-liveatc-ai-runway-ja.jpg)
 
 ### 2. 実用フライト＆トラベル運航診断（定刻・搭乗ゲート・到着予想・気象・ターミナル徒歩ガイド）
-飛行中の旅客機をタップ（または便一覧からこれから乗る未離陸便名を検索）すると、現地時刻での到着予想、時差、出発／到着空港のMETAR気象・地上タキシング渋滞診断、保安検査場から端ゲートまでの徒歩分数・ターミナル間移動ガイドを表示します。任意の無料 AirLabs APIキー（BYOK）を設定すれば、定刻判定（`On Time · Smooth` / `順調（定刻通り）`）やターミナル・搭乗ゲート番号（`Dep: T3 · Gate D02`）、1ヶ月先の定期ダイヤまで確認できます。
+飛行中の旅客機をタップ（または便一覧からこれから乗る未離陸便名を検索）すると、現地時刻での到着予想、時差、出発／到着空港のMETAR気象・地上タキシング渋滞診断、保安検査場から端ゲートまでの徒歩分数・ターミナル間移動ガイドを表示します。任意の無料 AirLabs APIキーを設定すれば、定刻判定（`On Time · Smooth` / `順調（定刻通り）`）やターミナル・搭乗ゲート番号（`Dep: T3 · Gate D02`）、1ヶ月先の定期ダイヤまで確認できます。
 
-![確定ルート・定刻＆ゲート番号表示・離陸旋回経路](docs/screenshots/03-practical-schedule-gate.jpg)
-
-![展開した空港ターミナル・徒歩移動＆乗継ガイド](docs/screenshots/03b-terminal-walk-guide.jpg)
+| 確定ルート・定刻＆ゲート番号表示・離陸旋回経路 | 空港ターミナル・徒歩移動＆乗継ガイド |
+| :---: | :---: |
+| ![確定ルート・定刻＆ゲート番号表示・離陸旋回経路](docs/screenshots/03-practical-schedule-gate.jpg) | ![展開した空港ターミナル・徒歩移動＆乗継ガイド](docs/screenshots/03b-terminal-walk-guide.jpg) |
 
 ### 3. ヘリコプター専用アイコン・所属機関／正式機種名自動照会・シフト休憩前の航跡色分け
-ヘリコプターは4枚ローターが回転する専用アイコンと1:1実測GPS軌跡で描画されます。無料の公開機体登録DB（`ADSBdb` / `HexDB`）から具体的な所属機関名（`ORANGE COUNTY SHERIFF'S DEPARTMENT` や `LAPD Air Support Division` 等）と正式メーカー機種名（`Aerospatiale AS-350 Ecureuil [AS50]`）を自動取得し、さらに着陸・給油・シフト交代前のフライト航跡を**半透明パープル細線＋待機時間ピン（`⏸ 5分待機`）**で色分け表示します。
+ヘリコプターは4枚ローターが回転する専用アイコンと1:1実測GPS軌跡で描画されます。無料の公開機体登録DB（`ADSBdb` / `HexDB`）から具体的な所属機関名（`PASADENA POLICE DEPARTMENT` や `ORANGE COUNTY SHERIFF'S DEPARTMENT` 等）と正式メーカー機種名を自動取得し、さらに着陸・給油・シフト交代前のフライト航跡を**半透明パープル細線＋待機時間ピン（`⏸ 5分待機`）**で色分け表示します。
 
-![ヘリコプターのシフト休憩前航跡（紫線×青線）と所属機関・正式機種名表示（日本語UI）](docs/screenshots/04-helicopter-shift-patrol-ja.jpg)
+| 警察ヘリの監視旋回（オービット）実測軌跡（`N224KB`） | シフト休憩前の航跡色分け・紫線×青線（`N183SD`） |
+| :---: | :---: |
+| ![パサデナ市警ヘリの監視旋回オービット実測軌跡](docs/screenshots/04b-helicopter-police-orbit-en.jpg) | ![ヘリコプターのシフト休憩前航跡（紫線×青線）と所属機関・正式機種名表示（日本語UI）](docs/screenshots/04-helicopter-shift-patrol-ja.jpg) |
 
 ---
 
