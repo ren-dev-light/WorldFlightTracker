@@ -8,6 +8,8 @@
 
 `WorldFlightTracker` は、世界中の航空機・ヘリコプター（最大10,000機同時表示）の25fps滑らか追跡、太陽のリアルタイム昼夜境界線＋NOAA-21衛星夜景マップ、空港拡大時の滑走路＆番号表示（`Z11〜Z18`）、アプリ内 `LiveATC.net` 実物航空無線プレーヤー、AIリアルタイム文字起こし＆日本語翻訳、さらに到着予想時刻（ETA）・気象遅延診断・空港ターミナル徒歩ガイドまでを1画面に統合したネイティブ Android アプリ（Kotlin + Jetpack Compose）です。月額課金なし・APIキー未設定のままでも主要機能がすべて無料で動作します。
 
+📖 **設計・技術解説記事（英語）**: [Building WorldFlightTracker: Synchronizing LiveATC Radio, AI Transcription, and Unfiltered ADS-B on Googlebook](https://fieldandlore.com/worldflighttracker-adsb-liveatc-googlebook/) (*Field & Lore*)
+
 ---
 
 ## スクリーンショットで見る主な特徴

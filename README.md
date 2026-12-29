@@ -8,6 +8,8 @@
 
 `WorldFlightTracker` is a native Kotlin + Jetpack Compose Android application that combines global 25 FPS ADS-B aircraft tracking, astronomical day/night + NOAA-21 VIIRS night-light satellite imagery, zoomed-in airport runway visualization (`Z11..Z18`), in-pane `LiveATC.net` radio streaming with real-time BYOK AI transcription/translation, and practical flight schedule, gate, weather, and terminal walking intelligence — with zero required subscription fees.
 
+📖 **Engineering & Design Notes**: [Building WorldFlightTracker: Synchronizing LiveATC Radio, AI Transcription, and Unfiltered ADS-B on Googlebook](https://fieldandlore.com/worldflighttracker-adsb-liveatc-googlebook/) (*Field & Lore*)
+
 ---
 
 ## Screenshot Highlights
