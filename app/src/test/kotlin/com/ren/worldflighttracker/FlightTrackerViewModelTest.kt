@@ -74,7 +74,12 @@ class FlightTrackerViewModelTest {
             return Result.success(activeFlights)
         }
 
+        var simulatedTrackDelayMs: Long = 0L
+
         override suspend fun fetchFlightTrack(flight: FlightState): List<TrackPoint> {
+            if (simulatedTrackDelayMs > 0L) {
+                delay(simulatedTrackDelayMs)
+            }
             return listOf(
                 TrackPoint(1000L, flight.latitude - 0.15, flight.longitude - 0.15, 2000),
                 TrackPoint(1100L, flight.latitude - 0.08, flight.longitude - 0.08, 6500)
@@ -572,5 +577,57 @@ class FlightTrackerViewModelTest {
         advanceUntilIdle()
         assertEquals(ActiveRadioMode.NONE, vm.uiState.value.activeRadioMode)
         assertEquals(null, vm.uiState.value.localSdrSession)
+    }
+
+    @Test
+    fun earlyRouteResolution_updatesDestinationAndFacilitySwitchImmediatelyBeforeSlowTrackFinishes() = runTest(testDispatcher) {
+        val repo = FakeFlightRepository()
+        // Aircraft circling at 2,800 ft 7 NM southeast of KHHR (heading 180° away from runways so initialDest is null)
+        // whose schedule DB returns VHHH -> KLAX in 150 ms while OpenSky historical track takes 4,500 ms!
+        val holdingArrival = FlightState(
+            icao24 = "780c88",
+            callsign = "CPA882",
+            originCountry = "Hong Kong",
+            latitude = 33.86,
+            longitude = -118.28,
+            altitudeFeet = 2800,
+            groundSpeedKnots = 180,
+            headingDeg = 180f,
+            verticalRateFpm = 0,
+            onGround = false
+        )
+        repo.activeFlights = repo.activeFlights + holdingArrival
+        repo.simulatedRouteDelayMs = 150L
+        repo.simulatedTrackDelayMs = 4_500L
+        repo.simulatedRouteResponse = FlightRouteInfo(
+            callsign = "CPA882",
+            callsignIata = "CX882",
+            airlineNameEn = "Cathay Pacific",
+            airlineIcao = "CPA",
+            airlineIata = "CX",
+            origin = WorldAirportCatalog.findByIcao("VHHH"),
+            destination = WorldAirportCatalog.findByIcao("KLAX"),
+            isConfirmedSchedule = true
+        )
+
+        val vm = FlightTrackerViewModel(repo, RecordingAudioEngine(), FakeAlwaysOnlineMonitor())
+        vm.refreshFlights()
+        advanceUntilIdle()
+
+        val khhr = WorldAirportCatalog.findByIcao("KHHR")!!
+        vm.openLiveAtcMiniPlayer(khhr, khhr.liveAtcUrl!!)
+
+        vm.selectFlight("780c88")
+        // Advance only 250 ms (route DB finished at 150 ms; OpenSky track still has 4,250 ms left!)
+        advanceTimeBy(250L)
+
+        val earlyState = vm.uiState.value
+        assertEquals("Destination KLAX must apply immediately without waiting 4.5s for track!", "KLAX", earlyState.destinationAirport?.icao)
+        assertEquals("Facility context must switch immediately to KLAX so 'Switch to KLAX' button appears!", "KLAX", earlyState.facilityContext?.airport?.icao)
+        assertEquals("KHHR background session remains active until user taps Switch", "KHHR", earlyState.liveAtcSession?.airportIcao)
+
+        advanceUntilIdle()
+        assertEquals("KLAX", vm.uiState.value.facilityContext?.airport?.icao)
+        assertTrue(vm.uiState.value.traveledSegments.isNotEmpty())
     }
 }

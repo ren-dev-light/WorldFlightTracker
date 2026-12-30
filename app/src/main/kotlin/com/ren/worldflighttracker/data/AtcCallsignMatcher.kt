@@ -21,9 +21,10 @@ internal object AtcCallsignMatcher {
 
     fun buildNearbyCallsignCandidates(
         airport: AirportHub?,
-        allFlights: List<FlightState>
+        allFlights: List<FlightState>,
+        maxResults: Int = Int.MAX_VALUE
     ): List<LiveAtcAiTranscriber.NearbyCandidate> {
-        if (airport == null) return emptyList()
+        if (airport == null || maxResults <= 0) return emptyList()
         val runways = WorldAirportCatalog.runwaysForAirport(airport.icao)
         return allFlights.asSequence()
             .filter { it.callsign.isNotBlank() }
@@ -44,17 +45,18 @@ internal object AtcCallsignMatcher {
             }
             .sortedWith(
                 compareBy<Triple<FlightState, Double, String?>> { (f, d, rwyHint) ->
-                    // Prioritize runway-aligned / moving / approach traffic ahead of 0 kt gate-parked aircraft
+                    // Prioritize runway-aligned, active approach/departure, and moving taxi traffic ahead of 0 kt gate-parked aircraft
                     when {
                         rwyHint != null -> 0
-                        !f.onGround && d <= 20.0 -> 1
-                        f.groundSpeedKnots >= 2 && d <= 5.0 -> 2
-                        d <= 4.5 -> 3
-                        else -> 4
+                        !f.onGround && d <= 30.0 && f.altitudeFeet <= 14_000 -> 1
+                        f.onGround && f.groundSpeedKnots >= 2 && d <= 5.0 -> 2
+                        !f.onGround && d <= 55.0 -> 3
+                        f.onGround && d <= 4.5 -> 4
+                        else -> 5
                     }
                 }.thenBy { it.second }
             )
-            .take(24)
+            .take(maxResults)
             .map { (f, _, rwyHint) ->
                 val code = f.displayCallsign.uppercase(Locale.US)
                 val spoken = AtcPhraseologyEngine.formatRadioCallsign(code)
@@ -64,7 +66,9 @@ internal object AtcCallsignMatcher {
                     callsignCode = code,
                     spokenEnglish = spoken,
                     digitsOnly = digits,
-                    runwayHint = rwyHint
+                    runwayHint = rwyHint,
+                    onGround = f.onGround,
+                    isHelicopter = AircraftCategoryCatalog.isHelicopter(f)
                 )
             }
             .toList()
@@ -151,7 +155,11 @@ internal object AtcCallsignMatcher {
             "None"
         } else {
             candidates.joinToString("; ") { c ->
-                val hintSuffix = c.runwayHint?.let { " [$it]" }.orEmpty()
+                val tags = buildList {
+                    if (c.isHelicopter) add("HELICOPTER")
+                    c.runwayHint?.let { add(it) }
+                }
+                val hintSuffix = if (tags.isNotEmpty()) " [${tags.joinToString(", ")}]" else ""
                 "${c.callsignCode}=\"${c.spokenEnglish}\"$hintSuffix"
             }
         }
@@ -172,6 +180,64 @@ internal object AtcCallsignMatcher {
 
     private val pauseDashSplitRegex = Regex("(?:[—–/]+|--+)")
     private val clauseEndPunct = setOf(',', '.', ';', ':', '?', '!', ')', ']', '、', '。')
+    private val clauseSplitRegex = Regex("[,.;:?!()\\[\\]、。]+")
+    private val airborneLandingClearanceRegex = Regex(
+        "\\b(?:cleared\\s+to\\s+land|clear\\s+to\\s+land|on\\s+the\\s+visual|miles?\\s+final|continue\\s+approach)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val taxiwayPrepositionsBeforeDelta = setOf(
+        "taxiway", "taxi", "via", "on", "onto", "at", "of", "short", "turn",
+        "left", "right", "exit", "vacate", "hold", "holding", "cross", "crossing", "into", "intersection"
+    )
+    private val nonFlightNumberUnitWords = setOf(
+        "feet", "ft", "knots", "kt", "decimal", "point", "degrees", "miles", "nm", "thousand", "hundred"
+    )
+    private val runwaySideWords = setOf("left", "right", "center", "centre")
+    private val ambiguousSingleWordAirlineNames = setOf(
+        "delta", "easy", "velocity", "commuter", "lot", "rex", "thai", "swiss", "virgin"
+    )
+    private val explicitRotorcraftWordRegex = Regex(
+        "\\b(?:helicopter|copter|chopper|helimed|medevac|lifeflight|life\\s+flight|mercy\\s+air|air\\s+taxi|hover\\s+taxi|hovering|helipad)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val tacticalRotorcraftUnitRegex = Regex(
+        "\\b(?:sheriff|trooper|polizei|christoph|air\\s+support|duke|angel|fire\\s+copter)\\s+\\d{1,3}\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val rotorcraftOwnRiskRampRegex = Regex(
+        "\\b(?:from|to)\\s+the\\s+(?:ramp|pad|helipad|spot)\\b.*\\bat\\s+your\\s+own\\s+risk\\b|\\bat\\s+your\\s+own\\s+risk\\b.*\\b(?:ramp|pad|helipad)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Determines whether an ATC transmission involves a rotorcraft / helicopter so the UI can display
+     * `"パイロット (ヘリコプター)"` (`"Pilot (Helicopter)"`) instead of generic `"パイロット (航空機)"`.
+     *
+     * Priority:
+     * 1. Live ADS-B airframe match ([matched]) is authoritative (`matched.isHelicopter`).
+     * 2. Known commercial scheduled airlines (`UAL`, `ANA`, `QFA`, etc.) are strictly fixed-wing (`false`).
+     * 3. Unmatched calls require unmistakable rotorcraft callsigns (`"Copter 2"`, `"Sheriff 21"`, `"Medevac"`)
+     *    or helicopter-only ATC clearances (`"air taxi"`, `"hover"`, `"departure from the ramp at your own risk"`),
+     *    leaving ambiguous misheard text (e.g. `"Tower, shift 21"`) safely as generic `"パイロット (航空機)"`.
+     */
+    fun isRotorcraftTransmission(
+        englishText: String,
+        matched: LiveAtcAiTranscriber.NearbyCandidate?,
+        resolvedCallsign: String?
+    ): Boolean {
+        if (matched != null) {
+            return matched.isHelicopter
+        }
+        if (!resolvedCallsign.isNullOrBlank()) {
+            if (AircraftCategoryCatalog.isHelicopterCallsign(resolvedCallsign)) return true
+            val airline = AirlineCatalog.resolveFromCallsign(resolvedCallsign)
+            if (airline != null && airline.code != "GA") return false
+        }
+        val norm = normalizeSpokenDigitsToNumbers(englishText)
+        return explicitRotorcraftWordRegex.containsMatchIn(norm) ||
+            tacticalRotorcraftUnitRegex.containsMatchIn(norm) ||
+            rotorcraftOwnRiskRampRegex.containsMatchIn(norm)
+    }
 
     fun resolveSpeakingRadarAircraft(
         englishText: String,
@@ -179,9 +245,30 @@ internal object AtcCallsignMatcher {
         candidates: List<LiveAtcAiTranscriber.NearbyCandidate>
     ): LiveAtcAiTranscriber.NearbyCandidate? {
         if (candidates.isEmpty()) return null
+        val spokenAirlineCodes = extractSpokenAirlineCallsigns(englishText)
         val cleanModel = modelCallsign.replace(" ", "").uppercase(Locale.US)
         if (cleanModel.isNotEmpty()) {
-            candidates.firstOrNull { it.callsignCode == cleanModel }?.let { return it }
+            val modelCand = candidates.firstOrNull { it.callsignCode == cleanModel }
+            if (modelCand != null && !isModelCallsignContradictedByTranscript(modelCand, englishText, spokenAirlineCodes)) {
+                return modelCand
+            }
+        }
+
+        // Direct match against extracted spoken airline + flight number (e.g. "United 229" -> "UAL229",
+        // or "Air France 19" -> "AFR19" matching leading-zero ADS-B transponder "AFR019")
+        for (spokenCode in spokenAirlineCodes) {
+            val spokenPrefix3 = spokenCode.take(3)
+            val spokenDigitsNorm = spokenCode.drop(3).trimStart('0').ifEmpty { "0" }
+            val cand = candidates.firstOrNull { it.callsignCode == spokenCode }
+                ?: candidates.firstOrNull { c ->
+                    c.callsignCode.length >= 4 &&
+                        c.callsignCode.take(3) == spokenPrefix3 &&
+                        c.digitsOnly.isNotEmpty() &&
+                        c.digitsOnly.trimStart('0').ifEmpty { "0" } == spokenDigitsNorm
+                }
+            if (cand != null && !isGroundCandidateContradictedByLandingClearance(cand, englishText, spokenAirlineCodes)) {
+                return cand
+            }
         }
 
         val upperEn = englishText.uppercase(Locale.US)
@@ -189,14 +276,16 @@ internal object AtcCallsignMatcher {
         for (cand in candidates.sortedByDescending { it.callsignCode.length }) {
             if (cand.callsignCode.length >= 3) {
                 val codeRegex = Regex("(?<![A-Z0-9])${Regex.escape(cand.callsignCode)}(?![A-Z0-9])")
-                if (codeRegex.containsMatchIn(upperEn)) {
+                if (codeRegex.containsMatchIn(upperEn) &&
+                    !isGroundCandidateContradictedByLandingClearance(cand, englishText, spokenAirlineCodes)
+                ) {
                     return cand
                 }
             }
         }
 
         val normalizedEn = normalizeSpokenDigitsToNumbers(englishText).lowercase(Locale.US)
-        for (cand in candidates) {
+        for (cand in candidates.sortedByDescending { it.digitsOnly.length }) {
             val catalogPrefix = AtcPhraseologyEngine.extractAirlineSpokenPrefix(cand.callsignCode)
                 ?.lowercase(Locale.US)
             val firstSpokenWord = cand.spokenEnglish.substringBefore(' ').lowercase(Locale.US)
@@ -208,9 +297,16 @@ internal object AtcCallsignMatcher {
             if (airlinePhrase != null) {
                 if (cand.digitsOnly.isNotEmpty() &&
                     containsPhraseOnWordBoundary(normalizedEn, airlinePhrase) &&
-                    containsDigitsOnBoundary(normalizedEn, cand.digitsOnly)
+                    containsDigitsOnBoundary(normalizedEn, cand.digitsOnly) &&
+                    !isGroundCandidateContradictedByLandingClearance(cand, englishText, spokenAirlineCodes)
                 ) {
-                    return cand
+                    // When spokenAirlineCodes explicitly extracted a flight number for this airline, require exact match
+                    // so ground "QFA12" never steals a transmission for "Qantas 369" just because "12" appeared elsewhere!
+                    val candPrefix3 = cand.callsignCode.take(3)
+                    val sameAirlineSpoken = spokenAirlineCodes.filter { it.startsWith(candPrefix3) }
+                    if (sameAirlineSpoken.isEmpty() || cand.callsignCode in sameAirlineSpoken) {
+                        return cand
+                    }
                 }
             } else {
                 // General Aviation / NATO-spelled tail numbers (e.g. N182SP -> "November One Eight Two Sierra Papa"):
@@ -231,6 +327,190 @@ internal object AtcCallsignMatcher {
             }
         }
         return null
+    }
+
+    /**
+     * Resolves a fallback ICAO callsign badge (e.g. `"United 229"` -> `"UAL229"`, `"Qantas 369 heavy"` -> `"QFA369"`)
+     * when the aircraft is not yet visible in the local ADS-B feed, while rejecting any LLM `modelCallsign`
+     * that contradicts the flight number actually spoken in [englishText].
+     */
+    fun resolveFallbackDisplayCallsign(
+        englishText: String,
+        modelCallsign: String,
+        candidates: List<LiveAtcAiTranscriber.NearbyCandidate>
+    ): String? {
+        val spokenCodes = extractSpokenAirlineCallsigns(englishText)
+        val cleanModel = modelCallsign.replace(" ", "").uppercase(Locale.US)
+        val rejectedGroundCodes = candidates
+            .filter { it.onGround && isGroundCandidateContradictedByLandingClearance(it, englishText, spokenCodes) }
+            .map { it.callsignCode }
+            .toSet()
+
+        val validSpoken = spokenCodes.firstOrNull { it !in rejectedGroundCodes }
+        if (validSpoken != null) return validSpoken
+
+        if (cleanModel.length >= 3 && cleanModel !in rejectedGroundCodes) {
+            val modelCand = candidates.firstOrNull { it.callsignCode == cleanModel }
+            if (modelCand == null || !isModelCallsignContradictedByTranscript(modelCand, englishText, spokenCodes)) {
+                return cleanModel
+            }
+        }
+        return null
+    }
+
+    private fun isModelCallsignContradictedByTranscript(
+        cand: LiveAtcAiTranscriber.NearbyCandidate,
+        englishText: String,
+        spokenAirlineCodes: List<String>
+    ): Boolean {
+        if (isGroundCandidateContradictedByLandingClearance(cand, englishText, spokenAirlineCodes)) {
+            return true
+        }
+        if (spokenAirlineCodes.isNotEmpty() && cand.callsignCode !in spokenAirlineCodes) {
+            val sharesSpokenDigits = cand.digitsOnly.isNotEmpty() &&
+                spokenAirlineCodes.any { it.filter(Char::isDigit) == cand.digitsOnly }
+            if (!sharesSpokenDigits) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isGroundCandidateContradictedByLandingClearance(
+        cand: LiveAtcAiTranscriber.NearbyCandidate,
+        englishText: String,
+        spokenAirlineCodes: List<String>
+    ): Boolean {
+        if (!cand.onGround || !airborneLandingClearanceRegex.containsMatchIn(englishText)) {
+            return false
+        }
+        // If another distinct spoken flight code (or "<number> heavy") is in the same landing clearance,
+        // e.g. malformed "Clear to land 25 left, Qantas 12, 369 heavy" while QFA12 is taxiing on the ground,
+        // reject the ground taxiing aircraft!
+        if (spokenAirlineCodes.any { it != cand.callsignCode }) return true
+        val norm = normalizeSpokenDigitsToNumbers(englishText)
+        val heavyNumMatch = Regex("\\b(\\d{2,4})\\s+(?:heavy|super)\\b", RegexOption.IGNORE_CASE).findAll(norm)
+        return heavyNumMatch.any { it.groupValues[1] != cand.digitsOnly }
+    }
+
+    /**
+     * Extracts explicit `<ICAO Prefix><Flight Digits>` callsigns spoken in [englishText]
+     * (e.g. `"United 229"` -> `"UAL229"`, `"Qantas 369 heavy"` -> `"QFA369"`), respecting clause
+     * boundaries and guarding against Taxiway `"Delta <n>"` or runway `"25 Left"` false positives.
+     */
+    fun extractSpokenAirlineCallsigns(englishText: String): List<String> {
+        if (englishText.isBlank()) return emptyList()
+        val phraseEntries = AtcPhraseologyEngine.spokenPhraseToIcaoMap
+        val results = ArrayList<String>(2)
+
+        for (rawClause in englishText.split(clauseSplitRegex)) {
+            if (rawClause.isBlank()) continue
+            val normClause = normalizeSpokenDigitsToNumbers(rawClause)
+            val tokens = normClause.split(Regex("[^A-Za-z0-9.]+")).filter { it.isNotBlank() }
+            if (tokens.size < 2) continue
+
+            var i = 0
+            while (i < tokens.size - 1) {
+                var matchedIcao: String? = null
+                var phraseWordCount = 0
+
+                for ((phraseLower, icao) in phraseEntries) {
+                    val pWords = phraseLower.split(' ')
+                    if (i + pWords.size >= tokens.size) continue
+                    var allMatch = true
+                    for (k in pWords.indices) {
+                        if (!tokens[i + k].equals(pWords[k], ignoreCase = true)) {
+                            allMatch = false
+                            break
+                        }
+                    }
+                    if (!allMatch) continue
+
+                    if (phraseLower == "delta") {
+                        val prevInClause = tokens.getOrNull(i - 1)?.lowercase(Locale.US)
+                        val candidateNum = tokens.getOrNull(i + 1)
+                        if (prevInClause != null &&
+                            (prevInClause in taxiwayPrepositionsBeforeDelta || prevInClause in natoPhoneticWords)
+                        ) {
+                            continue
+                        }
+                        if (candidateNum != null && candidateNum.length == 1 && prevInClause != null) {
+                            continue
+                        }
+                    }
+                    matchedIcao = icao
+                    phraseWordCount = pWords.size
+                    break
+                }
+
+                if (matchedIcao != null) {
+                    var numIdx = i + phraseWordCount
+                    if (tokens.getOrNull(numIdx)?.equals("flight", ignoreCase = true) == true) {
+                        numIdx++
+                    }
+                    val numTok = tokens.getOrNull(numIdx)
+                    if (numTok != null && numTok.length in 1..4 && numTok.all { it.isDigit() }) {
+                        val nextLower = tokens.getOrNull(numIdx + 1)?.lowercase(Locale.US)
+                        val numVal = numTok.toIntOrNull() ?: 0
+                        val isRunwayDesignator = nextLower in runwaySideWords && numVal in 1..36
+                        val isTelemetryUnit = nextLower != null && nextLower in nonFlightNumberUnitWords
+                        if (!isRunwayDesignator && !isTelemetryUnit) {
+                            val code = "$matchedIcao$numTok"
+                            if (code !in results) results.add(code)
+                            i = numIdx + 1
+                            continue
+                        }
+                    }
+                }
+                i++
+            }
+        }
+
+        // Also capture malformed "<Airline> <num1>, <num2> heavy" splits where the real landing flight number
+        // sits in the trailing "<num2> heavy" clause (normalizeSpokenDigitsToNumbers strips commas, so inspect raw clauses)
+        if (results.size == 1) {
+            val primaryPrefix = results[0].take(3)
+            val primaryDigits = results[0].drop(3)
+            val trailingHeavyRegex = Regex("^(\\d{2,4})\\s+(?:heavy|super)\\b", RegexOption.IGNORE_CASE)
+            for (rawClause in englishText.split(clauseSplitRegex)) {
+                val normClause = normalizeSpokenDigitsToNumbers(rawClause).trim()
+                val m = trailingHeavyRegex.find(normClause) ?: continue
+                val trailingDigits = m.groupValues[1]
+                if (trailingDigits != primaryDigits) {
+                    val altCode = "$primaryPrefix$trailingDigits"
+                    if (altCode !in results) results.add(altCode)
+                }
+            }
+        }
+        return results
+    }
+
+    /**
+     * Checks whether [englishText] explicitly addresses an unambiguous airline telephony name
+     * (e.g. `"Asiana"`, `"Qantas"`, `"Southwest"`) that conflicts with [expectedAirlineLower].
+     */
+    fun hasConflictingSpokenAirlineName(
+        englishText: String,
+        expectedAirlineLower: String?
+    ): Boolean {
+        if (englishText.isBlank()) return false
+        val lower = englishText.lowercase(Locale.US)
+        val expectedClean = expectedAirlineLower?.trim()?.lowercase(Locale.US)
+        for ((phraseLower, _) in AtcPhraseologyEngine.spokenPhraseToIcaoMap) {
+            if (phraseLower.length < 3 || phraseLower in ambiguousSingleWordAirlineNames) continue
+            if (!containsPhraseOnWordBoundary(lower, phraseLower)) continue
+            if (phraseLower == "united" && containsPhraseOnWordBoundary(lower, "united states")) continue
+            if (expectedClean == null) return true
+            if (expectedClean.contains(phraseLower) || phraseLower.contains(expectedClean)) continue
+            // Check if both phrases map to the exact same ICAO airline (e.g. "Frontier" vs "Frontier Flight" -> FFT)
+            val expectedIcao = AtcPhraseologyEngine.spokenPhraseToIcaoMap
+                .firstOrNull { it.first == expectedClean }?.second
+            val foundIcao = AtcPhraseologyEngine.spokenPhraseToIcaoMap
+                .firstOrNull { it.first == phraseLower }?.second
+            if (expectedIcao != null && expectedIcao == foundIcao) continue
+            return true
+        }
+        return false
     }
 
     private fun containsPhraseOnWordBoundary(haystackLower: String, phraseLower: String): Boolean {

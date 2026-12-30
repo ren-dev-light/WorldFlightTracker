@@ -46,7 +46,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ren.worldflighttracker.data.AiTranscriptionConfig
 import com.ren.worldflighttracker.data.LiveAtcConversationThreader
+import com.ren.worldflighttracker.data.WorldAirportCatalog
 import com.ren.worldflighttracker.domain.model.AiTranscriberState
+import com.ren.worldflighttracker.domain.model.AirportHub
 import com.ren.worldflighttracker.domain.model.AtcSpeakerRole
 import com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry
 import com.ren.worldflighttracker.domain.model.TranscriptThreadFilter
@@ -72,6 +74,8 @@ fun LiveAtcAiTranscriptionSection(
     lastActivityNote: String? = null,
     transcripts: List<LiveAtcTranscriptEntry>,
     activeThreadFilter: TranscriptThreadFilter? = null,
+    activeRadioAirport: AirportHub? = null,
+    helicopterIcao24s: Set<String> = emptySet(),
     onToggleTranscriptThread: (LiveAtcTranscriptEntry) -> Unit = {},
     onClearTranscriptThread: () -> Unit = {},
     onToggleTranscription: () -> Unit,
@@ -125,6 +129,22 @@ fun LiveAtcAiTranscriptionSection(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val headerAirport = activeRadioAirport
+                        ?: transcripts.firstOrNull()?.airportIcao?.let { WorldAirportCatalog.findByIcao(it) }
+                    if (headerAirport != null) {
+                        Text(
+                            text = tr(
+                                "対象無線: ${headerAirport.displayNameWithCodes(uiLang)}",
+                                "Radio Airport: ${headerAirport.displayNameWithCodes(uiLang)}"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("ai_transcription_target_airport_label")
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onOpenAiSettings,
@@ -402,6 +422,39 @@ fun LiveAtcAiTranscriptionSection(
                     }
                 }
 
+                // Resolve rotorcraft pilot status across live ADS-B airframes and immediate <= 7s conversational readbacks
+                val resolvedHeliEntryIds = remember(transcripts, helicopterIcao24s) {
+                    val directHeliIds = HashSet<String>()
+                    for (e in transcripts) {
+                        if (e.isHelicopterPilot || (e.matchedIcao24 != null && e.matchedIcao24 in helicopterIcao24s)) {
+                            directHeliIds.add(e.id)
+                        }
+                    }
+                    val chronological = transcripts.asReversed()
+                    val combinedHeliIds = HashSet<String>(directHeliIds)
+                    for (idx in chronological.indices) {
+                        val cur = chronological[idx]
+                        if (cur.id in combinedHeliIds) continue
+                        if (cur.speakerRole != AtcSpeakerRole.PILOT) continue
+                        if (!cur.matchedCallsign.isNullOrBlank() || !cur.matchedIcao24.isNullOrBlank()) continue
+                        if (LiveAtcConversationThreader.isPilotNewFacilityCallIn(cur.englishText)) continue
+
+                        val pairedWithHeliController = listOfNotNull(
+                            chronological.getOrNull(idx - 1),
+                            chronological.getOrNull(idx + 1)
+                        ).any { nb ->
+                            nb.speakerRole == AtcSpeakerRole.CONTROLLER &&
+                                nb.id in directHeliIds &&
+                                (cur.airportIcao == null || nb.airportIcao == null || cur.airportIcao == nb.airportIcao) &&
+                                LiveAtcConversationThreader.secondsBetweenTimestamps(cur.timestampLabel, nb.timestampLabel) <= 7
+                        }
+                        if (pairedWithHeliController) {
+                            combinedHeliIds.add(cur.id)
+                        }
+                    }
+                    combinedHeliIds
+                }
+
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
@@ -411,6 +464,20 @@ fun LiveAtcAiTranscriptionSection(
                     displayedTranscripts.forEach { entry ->
                         val isAnchor = activeThreadFilter?.anchorEntryId == entry.id
                         val isContextPaired = threadView?.contextPairedEntryIds?.contains(entry.id) == true
+                        val isHeliSpeaker = entry.id in resolvedHeliEntryIds
+                        val entryAirportLabel = remember(entry.airportIcao, entry.channelTitle, uiLang) {
+                            val hub = entry.airportIcao?.let { WorldAirportCatalog.findByIcao(it) }
+                            val airportPart = hub?.displayNameWithCodes(uiLang)
+                                ?: entry.airportIcao?.takeIf { it.isNotBlank() }
+                            val chPart = entry.channelTitle.takeIf { it.isNotBlank() }
+                            when {
+                                airportPart != null && chPart != null && !airportPart.contains(chPart) ->
+                                    "📍 $airportPart · $chPart"
+                                airportPart != null -> "📍 $airportPart"
+                                chPart != null -> "📍 $chPart"
+                                else -> null
+                            }
+                        }
 
                         Surface(
                             onClick = { onToggleTranscriptThread(entry) },
@@ -452,7 +519,7 @@ fun LiveAtcAiTranscriptionSection(
                                         ""
                                     }
                                     Text(
-                                        text = "${entry.timestampLabel} · ${entry.speakerRole.badgeLabel(uiLang)}$roleSuffix",
+                                        text = "${entry.timestampLabel} · ${entry.speakerRole.badgeLabel(uiLang, isHelicopter = isHeliSpeaker)}$roleSuffix",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = if (entry.speakerRole == AtcSpeakerRole.PILOT) {
@@ -510,6 +577,15 @@ fun LiveAtcAiTranscriptionSection(
                                             )
                                         }
                                     }
+                                }
+                                if (entryAirportLabel != null) {
+                                    Text(
+                                        text = entryAirportLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 Text(
                                     text = "EN: ${entry.englishText}",

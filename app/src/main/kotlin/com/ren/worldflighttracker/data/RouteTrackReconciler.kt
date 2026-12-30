@@ -229,6 +229,14 @@ internal object RouteTrackReconciler {
             null
         }
 
+        if (isHelicopter && dbDestination == null) {
+            return WorldAirportCatalog.ReconciledRouteResult(
+                origin = trackStartAirport,
+                destination = null,
+                isConfirmedSchedule = false
+            )
+        }
+
         // 1. Post-landing ground aircraft
         if (flight.onGround && hasFlownAirborne) {
             val exactGroundAirport = WorldAirportCatalog.findNearestAirport(

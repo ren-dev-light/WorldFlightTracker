@@ -160,7 +160,7 @@ class AirLabsByokScheduleClient(
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 6_500
                 conn.readTimeout = 6_500
-                conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.0 (Android Space Radar)")
+                conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.1 (Android Space Radar)")
                 conn.setRequestProperty("Accept", "application/json")
                 if (conn.responseCode in 200..299) {
                     conn.inputStream.bufferedReader().use { it.readText() }

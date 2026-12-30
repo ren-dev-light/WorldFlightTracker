@@ -1,5 +1,6 @@
 package com.ren.worldflighttracker.domain.atc
 
+import com.ren.worldflighttracker.data.AircraftCategoryCatalog
 import com.ren.worldflighttracker.data.WorldAirportCatalog
 import com.ren.worldflighttracker.domain.geo.FlightGeodesic
 import com.ren.worldflighttracker.domain.model.AirportHub
@@ -46,7 +47,7 @@ object AtcPhraseologyEngine {
         "ACA" to "Air Canada",
         "BAW" to "Speedbird",
         "VIR" to "Virgin",
-        "AFR" to "Airfrans",
+        "AFR" to "Air France",
         "DLH" to "Lufthansa",
         "KLM" to "KLM",
         "SWR" to "Swiss",
@@ -111,6 +112,24 @@ object AtcPhraseologyEngine {
         "WJA" to "WestJet",
         "NKS" to "Spirit Wings",
         "FFT" to "Frontier Flight",
+        "SKW" to "SkyWest",
+        "QXE" to "Horizon",
+        "RPA" to "Brickyard",
+        "ENY" to "Envoy",
+        "EDV" to "Endeavor",
+        "JIA" to "Blue Streak",
+        "MXY" to "Moxy",
+        "SCX" to "Sun Country",
+        "VOI" to "Volaris",
+        "CMP" to "Copa",
+        "GTI" to "Giant",
+        "CKS" to "Connie",
+        "PAC" to "Polar",
+        "CEB" to "Cebu",
+        "AXM" to "Red Cap",
+        "XAX" to "Xanadu",
+        "HKE" to "Hongkong Shuttle",
+        "CRK" to "Bauhinia",
         "CBJ" to "Capital Jet",
         "CHH" to "Hainan",
         "CXA" to "Xiamen Air",
@@ -276,6 +295,30 @@ object AtcPhraseologyEngine {
     }
 
     /**
+     * Spoken telephony phrase -> 3-letter ICAO airline prefix map (sorted longest phrase first),
+     * including common real-world VHF colloquial shortenings (`"Frontier"`, `"Spirit"`, `"Airfrans"`).
+     */
+    internal val spokenPhraseToIcaoMap: List<Pair<String, String>> by lazy {
+        val pairs = LinkedHashMap<String, String>()
+        for ((icao, spoken) in airlineCallsigns) {
+            pairs[spoken.lowercase(Locale.US)] = icao
+        }
+        // Common real-world VHF radio variants heard on LiveATC / transcribed by ASR models
+        pairs["frontier"] = "FFT"
+        pairs["spirit"] = "NKS"
+        pairs["airfrans"] = "AFR"
+        pairs["japan airlines"] = "JAL"
+        pairs["all nippon airways"] = "ANA"
+        pairs["eva air"] = "EVA"
+        pairs["korean"] = "KAL"
+        pairs["cathay pacific"] = "CPA"
+        pairs["british"] = "BAW"
+        pairs.entries
+            .map { it.key to it.value }
+            .sortedByDescending { it.first.length }
+    }
+
+    /**
      * Extracts the spoken ICAO telephony designator (e.g. `"All Nippon"`, `"Air Canada"`, `"KLM"`, `"Speedbird"`)
      * when [rawCallsign] begins with a known 3-letter ICAO airline prefix followed by a flight number.
      * Returns `null` for general-aviation tail numbers or unknown operators.
@@ -348,31 +391,55 @@ object AtcPhraseologyEngine {
             includeNonScheduledGround = flight.onGround
         )
 
+        val isClimbingFromOrigin = !flight.onGround &&
+            explicitOrig != null &&
+            distToOrig != null &&
+            distToOrig <= 45.0 &&
+            flight.altitudeFeet < 18_500 &&
+            (flight.verticalRateFpm >= 250 || (distToOrig <= 12.0 && flight.altitudeFeet < 4_000)) &&
+            (distToDest == null || distToOrig < distToDest)
+
         val nearestPair: Pair<AirportHub, Double>? = when {
-            // 1. On ground or very low final/takeoff (< 3,500 ft within 10 NM of local airport)
-            flight.onGround || (localPair != null && localPair.second <= 10.0 && flight.altitudeFeet < 3500) ->
-                localPair
+            // 1. Physically on an airport's surface (<= 4.5 NM from ARP); off-airport downtown heliports fall through to major hub
+            flight.onGround && (localPair == null || localPair.second <= 4.5) -> {
+                when {
+                    explicitDest != null && distToDest != null && distToDest <= 2.8 &&
+                        (localPair == null || distToDest <= localPair.second + 0.6) ->
+                        explicitDest to distToDest
+                    explicitOrig != null && distToOrig != null && distToOrig <= 2.8 &&
+                        (localPair == null || distToOrig <= localPair.second + 0.6) ->
+                        explicitOrig to distToOrig
+                    else -> localPair
+                }
+            }
 
-            // 2. Arriving into destination terminal TRACON airspace (<= 65 NM & < 18,500 ft, e.g. KAL2104 27 NM from Gimpo RKSS!)
-            explicitDest != null && distToDest != null && distToDest <= 65.0 && flight.altitudeFeet < 18500 ->
-                explicitDest to distToDest
-
-            // 3. Climbing out of origin terminal Departure airspace (<= 45 NM & < 18,500 ft)
-            explicitOrig != null && distToOrig != null && distToOrig <= 45.0 &&
-                flight.altitudeFeet < 18500 && flight.verticalRateFpm >= 300 ->
+            // 2. Climbing out of origin terminal Tower / Departure airspace (evaluated before destination for short metro hops)
+            isClimbingFromOrigin ->
                 explicitOrig to distToOrig
 
-            // 4. Mid-altitude approach/departure (3,500..18,500 ft) over a small regional/military field (tier < 3):
-            //    prefer major TRACON hub (tier >= 3) within 65 NM!
-            !flight.onGround && flight.altitudeFeet < 18500 && (localPair == null || localPair.first.tier < 3) ->
+            // 3. Arriving into known or runway-inferred destination Tower / TRACON airspace (<= 65 NM & < 18,500 ft)
+            //    Prioritized over neighboring small municipal strips (e.g. KHHR 2.2 NM south of KLAX final approach!)
+            !flight.onGround && explicitDest != null && distToDest != null &&
+                distToDest <= 65.0 && flight.altitudeFeet < 18_500 ->
+                explicitDest to distToDest
+
+            // 4. Unrouted low-altitude traffic (< 3,500 ft) right inside a local airport's traffic pattern
+            //    (<= 3.5 NM for small tier < 3 strips, or <= 10.0 NM for tier >= 3 commercial hubs)
+            !flight.onGround && localPair != null && flight.altitudeFeet < 3_500 &&
+                (localPair.second <= 3.5 || (localPair.first.tier >= 3 && localPair.second <= 10.0)) ->
+                localPair
+
+            // 5. Low/mid-altitude (< 18,500 ft) or off-airport ground rotorcraft near a small regional field (tier < 3):
+            //    prefer major TRACON LiveATC hub (tier >= 3) within 65 NM
+            flight.altitudeFeet < 18_500 && (localPair == null || localPair.first.tier < 3) ->
                 WorldAirportCatalog.findNearestMajorLiveAtcHub(
                     lat = flight.latitude,
                     lon = flight.longitude,
                     maxDistNm = 65.0
                 ) ?: localPair
 
-            // 5. High-altitude cruise (>= 18,500 ft): prefer major regional Center/Control hub (tier >= 3) within 130 NM!
-            !flight.onGround && flight.altitudeFeet >= 18500 && (localPair == null || localPair.first.tier < 3) ->
+            // 6. High-altitude cruise (>= 18,500 ft): prefer major regional Center/Control hub (tier >= 3) within 130 NM
+            !flight.onGround && flight.altitudeFeet >= 18_500 && (localPair == null || localPair.first.tier < 3) ->
                 WorldAirportCatalog.findNearestMajorLiveAtcHub(
                     lat = flight.latitude,
                     lon = flight.longitude,
@@ -437,6 +504,7 @@ object AtcPhraseologyEngine {
         val windDir3 = String.format(Locale.US, "%03d", (metar?.windDirDeg ?: 310).coerceIn(0, 360))
         val windSpd = (metar?.windSpeedKt ?: 10).coerceAtLeast(3)
         val windSpoken = "wind ${spellAviationDigits(windDir3)} at ${spellAviationDigits(windSpd.toString())}"
+        val selectedIsHelicopter = AircraftCategoryCatalog.isHelicopter(selectedFlight)
 
         val transmissions = mutableListOf<AtcTransmission>()
 
@@ -457,7 +525,8 @@ object AtcPhraseologyEngine {
                         stationOrCallsign = callsignCode,
                         frequencyMhz = facility.frequencyMhz,
                         englishText = "Vacating runway, taxi to gate, QNH $qnhSpoken, $callsignSpoken.",
-                        japaneseTranslation = "滑走路を離脱し到着ゲートまで地上走行します、QNH $qnhVal。[$callsignCode]"
+                        japaneseTranslation = "滑走路を離脱し到着ゲートまで地上走行します、QNH $qnhVal。[$callsignCode]",
+                        isHelicopterPilot = selectedIsHelicopter
                     )
                 } else {
                     transmissions += AtcTransmission(
@@ -474,7 +543,8 @@ object AtcPhraseologyEngine {
                         stationOrCallsign = callsignCode,
                         frequencyMhz = facility.frequencyMhz,
                         englishText = "Taxi to holding point, QNH $qnhSpoken, wilco, $callsignSpoken.",
-                        japaneseTranslation = "滑走路手前まで地上走行、QNH $qnhVal、了解しました。[$callsignCode]"
+                        japaneseTranslation = "滑走路手前まで地上走行、QNH $qnhVal、了解しました。[$callsignCode]",
+                        isHelicopterPilot = selectedIsHelicopter
                     )
                 }
             }
@@ -498,7 +568,8 @@ object AtcPhraseologyEngine {
                     stationOrCallsign = callsignCode,
                     frequencyMhz = facility.frequencyMhz,
                     englishText = "Climb and maintain $targetAltEn, heading $headingSpoken, QNH $qnhSpoken, $callsignSpoken.",
-                    japaneseTranslation = "$targetAltJa まで上昇・維持、ヘディング ${heading3}度、QNH $qnhVal。[$callsignCode]"
+                    japaneseTranslation = "$targetAltJa まで上昇・維持、ヘディング ${heading3}度、QNH $qnhVal。[$callsignCode]",
+                    isHelicopterPilot = selectedIsHelicopter
                 )
             }
 
@@ -521,7 +592,8 @@ object AtcPhraseologyEngine {
                     stationOrCallsign = callsignCode,
                     frequencyMhz = facility.frequencyMhz,
                     englishText = "Descend and maintain $targetAltEn, heading $headingSpoken, QNH $qnhSpoken, $callsignSpoken.",
-                    japaneseTranslation = "$targetAltJa へ降下・維持、ヘディング ${heading3}度、QNH $qnhVal。[$callsignCode]"
+                    japaneseTranslation = "$targetAltJa へ降下・維持、ヘディング ${heading3}度、QNH $qnhVal。[$callsignCode]",
+                    isHelicopterPilot = selectedIsHelicopter
                 )
             }
 
@@ -542,7 +614,8 @@ object AtcPhraseologyEngine {
                     stationOrCallsign = callsignCode,
                     frequencyMhz = facility.frequencyMhz,
                     englishText = "Cleared to land Runway $rwySpoken, $callsignSpoken.",
-                    japaneseTranslation = "滑走路 $rwyNum 着陸支障なし、了解。[$callsignCode]"
+                    japaneseTranslation = "滑走路 $rwyNum 着陸支障なし、了解。[$callsignCode]",
+                    isHelicopterPilot = selectedIsHelicopter
                 )
             }
 
@@ -555,7 +628,8 @@ object AtcPhraseologyEngine {
                     stationOrCallsign = callsignCode,
                     frequencyMhz = facility.frequencyMhz,
                     englishText = "${facility.facilityName}, $callsignSpoken, maintaining $altEn, heading $headingSpoken.",
-                    japaneseTranslation = "${facility.facilityName}、こちら [$callsignCode]、$altJa を維持、ヘディング ${heading3}度で巡航中。"
+                    japaneseTranslation = "${facility.facilityName}、こちら [$callsignCode]、$altJa を維持、ヘディング ${heading3}度で巡航中。",
+                    isHelicopterPilot = selectedIsHelicopter
                 )
                 transmissions += AtcTransmission(
                     id = "${selectedFlight.icao24}_2",
@@ -600,7 +674,8 @@ object AtcPhraseologyEngine {
                 frequencyMhz = facility.frequencyMhz,
                 englishText = "Maintain $peerAltEn, heading ${spellAviationDigits(peerHdg)}, $peerSpoken.",
                 japaneseTranslation = "$peerAltJa 維持、ヘディング ${peerHdg}度。 [${sectorPeer.displayCallsign}]",
-                isSelectedAircraft = false
+                isSelectedAircraft = false,
+                isHelicopterPilot = AircraftCategoryCatalog.isHelicopter(sectorPeer)
             )
         }
 

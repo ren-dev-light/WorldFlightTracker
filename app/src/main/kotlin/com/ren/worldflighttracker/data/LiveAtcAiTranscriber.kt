@@ -70,7 +70,9 @@ class LiveAtcAiTranscriber(
         val callsignCode: String,
         val spokenEnglish: String,
         val digitsOnly: String,
-        val runwayHint: String? = null
+        val runwayHint: String? = null,
+        val onGround: Boolean = false,
+        val isHelicopter: Boolean = false
     )
 
     suspend fun transcribeUtterance(
@@ -90,8 +92,11 @@ class LiveAtcAiTranscriber(
             return@withContext Result.success(emptyList())
         }
 
-        val candidates = AtcCallsignMatcher.buildNearbyCallsignCandidates(airport, nearbyFlights)
-        val radarContextPrompt = AtcCallsignMatcher.buildRadarContextPrompt(airport, channelTitle, candidates)
+        // Match against ALL live ADS-B aircraft within 85 NM (no 24-aircraft truncation!) while passing
+        // the top 40 prioritized active runway/approach/taxi aircraft in the LLM text prompt.
+        val allRadarCandidates = AtcCallsignMatcher.buildNearbyCallsignCandidates(airport, nearbyFlights)
+        val promptCandidates = allRadarCandidates.take(MAX_PROMPT_RADAR_CANDIDATES)
+        val radarContextPrompt = AtcCallsignMatcher.buildRadarContextPrompt(airport, channelTitle, promptCandidates)
         val airportIcao = airport?.icao
 
         runCatching {
@@ -102,7 +107,7 @@ class LiveAtcAiTranscriber(
                     targetLanguage = targetLanguage,
                     channelTitle = channelTitle,
                     radarContextPrompt = radarContextPrompt,
-                    candidates = candidates,
+                    candidates = allRadarCandidates,
                     airportIcao = airportIcao
                 )
                 AiProvider.OPENAI -> transcribeViaOpenAiCompatible(
@@ -115,7 +120,7 @@ class LiveAtcAiTranscriber(
                     targetLanguage = targetLanguage,
                     channelTitle = channelTitle,
                     radarContextPrompt = radarContextPrompt,
-                    candidates = candidates,
+                    candidates = allRadarCandidates,
                     airportIcao = airportIcao
                 )
                 AiProvider.GROQ -> transcribeViaOpenAiCompatible(
@@ -128,7 +133,7 @@ class LiveAtcAiTranscriber(
                     targetLanguage = targetLanguage,
                     channelTitle = channelTitle,
                     radarContextPrompt = radarContextPrompt,
-                    candidates = candidates,
+                    candidates = allRadarCandidates,
                     airportIcao = airportIcao
                 )
             }
@@ -147,9 +152,10 @@ class LiveAtcAiTranscriber(
            Always transcribe whatever English aviation words, numbers, clearances, runways, altitudes, or callsigns are audible (even brief acknowledgments like "Roger", "Wilco", or partial phrases).
            Return {"transmissions":[]} ONLY when the clip contains zero human voice at all (pure static hiss, tone, or dead silence).
         2. The audio may contain 1 to 4 consecutive radio transmissions separated by brief pauses; split EVERY distinct Controller or Pilot transmission into its own item in chronological order.
-        3. Match any spoken aircraft callsign against the live radar callsigns list above if applicable (return the exact code like "SWA2411" in "callsign", or "" if none/unknown). If the clip contains a Controller-Pilot back-and-forth exchange where one speaker omits or abbreviates the callsign in their immediate reply, assign that same "callsign" to both items of the exchange.
-        4. When a runway designator (especially Left / Right / Center under noisy VHF static) sounds ambiguous, cross-check against the airport's valid Runways list and any [on/at RWY ...] or [approaching RWY ...] GPS position hint for that aircraft.
-        5. Provide a clear, natural aviation translation/explanation in ${targetLanguage.promptLanguageNameEn} in "translation".
+        3. Match a spoken aircraft callsign to the live radar callsigns list ONLY when BOTH the airline/telephony name AND the exact flight/tail number match (return exact ICAO code like "SWA2411" in "callsign"). If an airline + flight number is spoken (e.g. "Qantas 369" or "United 229") that is NOT in the nearby list, convert it to standard ICAO prefix + spoken digits (e.g. "QFA369", "UAL229") — NEVER substitute or merge a different flight number from the list (never turn "Qantas 369" into "QFA12" or "Qantas 12, 369")! If a direct Controller-Pilot reply within the same clip omits the callsign, inherit the other speaker's callsign.
+        4. Runway numbers are strictly 01 through 36 (optionally L, R, or C). Numbers above 36 (e.g. "six two", "622") are flight/tail numbers or taxiways, NEVER runways. When Left / Right / Center sounds ambiguous under VHF static, cross-check against the airport's valid Runways list and any [on/at RWY ...] or [approaching RWY ...] GPS position hint for that exact flight.
+        5. Law-enforcement, fire, EMS, and news helicopters often use tactical VHF voice callsigns such as "Copter <n>", "Helicopter <n>", "Sheriff <n>" (do NOT mishear "Sheriff" as "shift"), "Trooper <n>", "Air Support", "Medevac", "Helimed", "LifeFlight", "Mercy Air", or helicopter-only ATC clearances ("air taxi", "hover taxi", "departure from the ramp/pad at your own risk"). Transcribe those rotorcraft callsigns accurately.
+        6. Provide a clear, natural aviation translation/explanation in ${targetLanguage.promptLanguageNameEn} in "translation".
 
         Respond ONLY with valid JSON matching this exact root object schema:
         {"transmissions":[{"role":"CONTROLLER" or "PILOT","callsign":"CODE_OR_EMPTY","english":"...","translation":"..."}]}
@@ -469,19 +475,39 @@ class LiveAtcAiTranscriber(
                 modelCallsign = modelCallsign,
                 candidates = candidates
             )
+            val resolvedCallsign = matched?.callsignCode
+                ?: AtcCallsignMatcher.resolveFallbackDisplayCallsign(
+                    englishText = english,
+                    modelCallsign = modelCallsign,
+                    candidates = candidates
+                )
+            val directIsHeli = AtcCallsignMatcher.isRotorcraftTransmission(
+                englishText = english,
+                matched = matched,
+                resolvedCallsign = resolvedCallsign
+            )
+            val inheritedHeliFromBatchTurn = !directIsHeli &&
+                matched == null &&
+                resolvedCallsign == null &&
+                entries.lastOrNull()?.let { prev ->
+                    prev.speakerRole != role &&
+                        prev.isHelicopterPilot &&
+                        !LiveAtcConversationThreader.isPilotNewFacilityCallIn(english)
+                } == true
 
             entries.add(
                 LiveAtcTranscriptEntry(
                     id = UUID.randomUUID().toString(),
                     timestampLabel = nowLabel,
                     speakerRole = role,
-                    matchedCallsign = matched?.callsignCode ?: modelCallsign.takeIf { it.length >= 3 },
+                    matchedCallsign = resolvedCallsign,
                     matchedIcao24 = matched?.icao24,
                     englishText = english,
                     translatedText = translation,
                     targetLanguageCode = targetLanguage.name,
                     channelTitle = channelTitle,
-                    airportIcao = airportIcao
+                    airportIcao = airportIcao,
+                    isHelicopterPilot = directIsHeli || inheritedHeliFromBatchTurn
                 )
             )
         }
@@ -489,6 +515,8 @@ class LiveAtcAiTranscriber(
     }
 
     companion object {
+        internal const val MAX_PROMPT_RADAR_CANDIDATES = 40
+
         private val PLACEHOLDER_CALLSIGNS = setOf(
             "NULL", "NONE", "UNKNOWN", "N/A", "NA", "NIL", "CODE_OR_EMPTY",
             "EMPTY", "UNIDENTIFIED", "ATC", "TOWER", "GROUND", "APPROACH",

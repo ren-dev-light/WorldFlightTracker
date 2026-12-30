@@ -55,6 +55,7 @@ import com.ren.worldflighttracker.data.WorldAirportCatalog
 import com.ren.worldflighttracker.domain.model.AirportHub
 import com.ren.worldflighttracker.domain.model.LiveAtcMiniSession
 import com.ren.worldflighttracker.domain.model.LiveAtcPlaybackStatus
+import com.ren.worldflighttracker.ui.LocalUiLanguage
 import com.ren.worldflighttracker.ui.tr
 
 /**
@@ -74,6 +75,7 @@ fun LiveAtcInPaneConsoleSection(
     recommendedHintJa: String,
     session: LiveAtcMiniSession?,
     controller: LiveAtcWebController?,
+    selectedAircraftSwitchHeader: String? = null,
     onStartForAirport: (AirportHub, String) -> Unit,
     onSelectChannel: (String) -> Unit,
     onSetPaused: (Boolean) -> Unit,
@@ -81,6 +83,7 @@ fun LiveAtcInPaneConsoleSection(
     onDisconnect: () -> Unit,
     onOpenExternalBrowser: (String) -> Unit
 ) {
+    val lang = LocalUiLanguage.current
     val isThisAirportActive = session?.airportIcao == airport.icao
 
     Column(
@@ -89,66 +92,47 @@ fun LiveAtcInPaneConsoleSection(
             .fillMaxWidth()
             .testTag("live_atc_in_pane_section")
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-            shape = RoundedCornerShape(8.dp)
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Text(
-                    text = recommendedHintJa,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Text(
-                    text = tr(
-                        "※航空無線は管制官とパイロットが同じ周波数で交互に話すため、担当管制を再生すると両方の声が聞こえます。",
-                        "Controllers and pilots share the same VHF frequency, so tuning this sector lets you hear both sides of the conversation."
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
-                )
-            }
-        }
-
-        // If another airport session exists while user clicked a plane elsewhere, reflect its actual status
+        // When another airport's radio is actively open, show the active stream & its channels FIRST
+        // right beneath the active airport header & runway bar so the active radio context stays unified.
         if (session != null && !isThisAirportActive) {
+            val sessionHub = session.airportHub ?: WorldAirportCatalog.findByIcao(session.airportIcao)
+            val sessionAirportLabel = sessionHub?.displayNameWithCodes(lang) ?: session.airportIcao
             val isOtherNoFeed = session.playbackStatus == LiveAtcPlaybackStatus.NO_FEED_AT_AIRPORT
             val otherBannerText = when (session.playbackStatus) {
                 LiveAtcPlaybackStatus.NO_FEED_AT_AIRPORT ->
                     tr(
-                        "切替先の ${session.airportIcao} にも現在オンラインの LiveATC 公開局がありません",
-                        "No active public LiveATC feed at ${session.airportIcao} either"
+                        "$sessionAirportLabel には現在オンラインの LiveATC 公開局がありません",
+                        "No active public LiveATC feed at $sessionAirportLabel"
                     )
                 LiveAtcPlaybackStatus.SCANNING_CHANNELS ->
                     tr(
-                        "${session.airportIcao} の公開チャンネルを確認中...",
-                        "Checking public feeds for ${session.airportIcao}..."
+                        "$sessionAirportLabel の公開チャンネルを確認中...",
+                        "Checking public feeds for $sessionAirportLabel..."
                     )
                 LiveAtcPlaybackStatus.PAUSED ->
                     tr(
-                        "${session.airportIcao} (${session.activeChannelTitle ?: "LiveATC"}) を一時停止中",
-                        "Paused ${session.airportIcao} (${session.activeChannelTitle ?: "LiveATC"})"
+                        "$sessionAirportLabel · ${session.activeChannelTitle ?: "LiveATC"} を一時停止中",
+                        "Paused $sessionAirportLabel · ${session.activeChannelTitle ?: "LiveATC"}"
                     )
                 LiveAtcPlaybackStatus.VERIFICATION_REQUIRED ->
                     tr(
-                        "${session.airportIcao} の初回アクセス確認待ち",
-                        "One-time access check required for ${session.airportIcao}"
+                        "$sessionAirportLabel の初回アクセス確認待ち",
+                        "One-time access check required for $sessionAirportLabel"
                     )
                 LiveAtcPlaybackStatus.BUFFERING ->
                     tr(
-                        "${session.airportIcao} (${session.activeChannelTitle ?: "ストリーム"}) に接続中...",
-                        "Connecting to ${session.airportIcao} (${session.activeChannelTitle ?: "Stream"})..."
+                        "$sessionAirportLabel · ${session.activeChannelTitle ?: "ストリーム"} に接続中...",
+                        "Connecting to $sessionAirportLabel · ${session.activeChannelTitle ?: "Stream"}..."
                     )
                 LiveAtcPlaybackStatus.PLAYING ->
                     tr(
-                        "現在 ${session.airportIcao} (${session.activeChannelTitle ?: "LiveATC"}) を受信中",
-                        "Streaming ${session.airportIcao} (${session.activeChannelTitle ?: "LiveATC"})"
+                        "現在 $sessionAirportLabel · ${session.activeChannelTitle ?: "LiveATC"} を受信中",
+                        "Streaming $sessionAirportLabel · ${session.activeChannelTitle ?: "LiveATC"}"
                     )
                 LiveAtcPlaybackStatus.ERROR, LiveAtcPlaybackStatus.IDLE ->
                     tr(
-                        "${session.airportIcao} (${session.activeChannelTitle ?: "LiveATC"}) 待機中",
-                        "${session.airportIcao} (${session.activeChannelTitle ?: "LiveATC"}) on standby"
+                        "$sessionAirportLabel · ${session.activeChannelTitle ?: "LiveATC"} 待機中",
+                        "$sessionAirportLabel · ${session.activeChannelTitle ?: "LiveATC"} on standby"
                     )
             }
             Surface(
@@ -180,7 +164,8 @@ fun LiveAtcInPaneConsoleSection(
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.onPrimaryContainer
-                            },
+                            }
+                            ,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -234,6 +219,40 @@ fun LiveAtcInPaneConsoleSection(
                         }
                     }
                 }
+            }
+        }
+
+        // Target sector recommendation (grouped cleanly with the selected aircraft's switch header when on another airport)
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+            shape = RoundedCornerShape(8.dp)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                if (session != null && !isThisAirportActive && !selectedAircraftSwitchHeader.isNullOrBlank()) {
+                    Text(
+                        text = selectedAircraftSwitchHeader,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                Text(
+                    text = recommendedHintJa,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = tr(
+                        "※航空無線は管制官とパイロットが同じ周波数で交互に話すため、担当管制を再生すると両方の声が聞こえます。",
+                        "Controllers and pilots share the same VHF frequency, so tuning this sector lets you hear both sides of the conversation."
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                )
             }
         }
 

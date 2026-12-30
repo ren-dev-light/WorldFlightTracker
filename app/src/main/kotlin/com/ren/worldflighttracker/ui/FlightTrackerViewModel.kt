@@ -9,6 +9,7 @@ import com.ren.worldflighttracker.audio.LocalSdrAudioPlayer
 import com.ren.worldflighttracker.audio.NoOpLocalSdrAudioPlayer
 import com.ren.worldflighttracker.data.AiSettingsStore
 import com.ren.worldflighttracker.data.AirLabsByokScheduleClient
+import com.ren.worldflighttracker.data.AircraftCategoryCatalog
 import com.ren.worldflighttracker.data.AirlineCatalog
 import com.ren.worldflighttracker.data.FlightCallsignNormalizer
 import com.ren.worldflighttracker.data.FlightRepository
@@ -376,31 +377,62 @@ class FlightTrackerViewModel(
         selectedDetailFetchJob?.cancel()
         selectedDetailFetchJob = viewModelScope.launch {
             _uiState.update { prev ->
-                if (prev.selectedFlight?.icao24 == flight.icao24 && !prev.isRouteConfirmedSchedule) {
+                if (prev.selectedFlight?.icao24 == flight.icao24 &&
+                    !prev.isRouteConfirmedSchedule &&
+                    !AircraftCategoryCatalog.isHelicopter(flight)
+                ) {
                     prev.copy(isRouteLookupInProgress = flight.callsign.isNotBlank())
                 } else {
                     prev
                 }
             }
 
-            val facility = AtcPhraseologyEngine.resolveFacilityContext(flight)
+            val snapBeforeFetch = _uiState.value
+            val initialFacility = AtcPhraseologyEngine.resolveFacilityContext(
+                flight = flight,
+                destinationAirport = snapBeforeFetch.destinationAirport,
+                originAirport = snapBeforeFetch.originAirport
+            )
             val liveFlightDeferred = async { repository.fetchSingleFlightLive(flight.icao24) }
             val routeDeferred = async {
-                if (flight.callsign.isNotBlank()) repository.fetchFlightRoute(flight.displayCallsign) else null
+                if (flight.callsign.isNotBlank() && !AircraftCategoryCatalog.isHelicopter(flight)) {
+                    repository.fetchFlightRoute(flight.displayCallsign)
+                } else {
+                    null
+                }
             }
             val trackDeferred = async { repository.fetchFlightTrack(flight) }
-            val metarDeferred = async { repository.fetchAirportMetar(facility.airport.icao) }
+            val metarDeferred = async { repository.fetchAirportMetar(initialFacility.airport.icao) }
             val registryDeferred = async { repository.fetchAircraftRegistryProfile(flight) }
 
-            val liveSingleFlight = liveFlightDeferred.await()
+            // Apply route & ATC airport immediately when lightweight schedule DB responds (~0.2-0.4s),
+            // without blocking behind slower 3-5s historical track downloads.
             val rawRoute = routeDeferred.await()
-            val trackPoints = trackDeferred.await()
-            val metar = metarDeferred.await()
-            val registryProfile = registryDeferred.await()
-
             lastRemoteRouteInfo = rawRoute
             // Mark callsign as checked even when schedule DBs return null so 5s sweeps don't hammer 404 endpoints
             routeCheckedForCallsign = flight.displayCallsign
+
+            var earlyUpdatedFacilityIcao: String? = null
+            if (rawRoute != null && !trackDeferred.isCompleted) {
+                _uiState.update { prev ->
+                    val early = FlightSelectionAndRefreshReducer.applyEarlyRouteResolution(
+                        prev = prev,
+                        targetIcao24 = flight.icao24,
+                        rawRoute = rawRoute
+                    )
+                    earlyUpdatedFacilityIcao = early.facilityContext?.airport?.icao
+                    early
+                }
+            }
+
+            val shiftedFacilityMetarDeferred = earlyUpdatedFacilityIcao
+                ?.takeIf { !it.equals(initialFacility.airport.icao, ignoreCase = true) }
+                ?.let { newIcao -> async { repository.fetchAirportMetar(newIcao) } }
+
+            val liveSingleFlight = liveFlightDeferred.await()
+            val trackPoints = trackDeferred.await()
+            val metar = shiftedFacilityMetarDeferred?.await() ?: metarDeferred.await()
+            val registryProfile = registryDeferred.await()
             val nowDetailMono = monoClockMs()
 
             _uiState.update { prev ->
@@ -427,12 +459,23 @@ class FlightTrackerViewModel(
             // Enrich selected flight with Origin & Destination airport METARs + optional BYOK schedule/gate/tail
             val postRouteState = _uiState.value
             val activeSel = postRouteState.selectedFlight
+            if (activeSel != null && AircraftCategoryCatalog.isHelicopter(activeSel)) {
+                lastRemoteRouteInfo = null
+            }
             if (activeSel != null && activeSel.icao24 == flight.icao24) {
+                val reconciledFacilityIcao = postRouteState.facilityContext?.airport?.icao
+                val refreshedFacilityMetar = if (
+                    postRouteState.currentMetar == null && !reconciledFacilityIcao.isNullOrBlank()
+                ) {
+                    repository.fetchAirportMetar(reconciledFacilityIcao)
+                } else {
+                    postRouteState.currentMetar ?: metar
+                }
                 val enrichment = FlightPracticalBriefingCoordinator.fetchLiveBriefingEnrichment(
                     flight = activeSel,
                     originAirport = postRouteState.originAirport,
                     destinationAirport = postRouteState.destinationAirport,
-                    alreadyFetchedFacilityMetar = metar,
+                    alreadyFetchedFacilityMetar = refreshedFacilityMetar,
                     scheduleApiKey = aiSettingsStore.getScheduleApiKey(),
                     repository = repository,
                     scheduleProvider = scheduleProvider
@@ -445,10 +488,14 @@ class FlightTrackerViewModel(
                 )
                 _uiState.update { prev ->
                     if (prev.selectedFlight?.icao24 != flight.icao24) return@update prev
+                    val alignedFacMetar = refreshedFacilityMetar?.takeIf {
+                        it.icao.equals(prev.facilityContext?.airport?.icao, ignoreCase = true)
+                    }
                     val upgradedState = prev.copy(
                         originAirport = prev.originAirport ?: byokOrig,
                         destinationAirport = prev.destinationAirport ?: byokDest,
-                        selectedCallsignIata = prev.selectedCallsignIata ?: enrichment.byokSchedule?.flightIata
+                        selectedCallsignIata = prev.selectedCallsignIata ?: enrichment.byokSchedule?.flightIata,
+                        currentMetar = prev.currentMetar ?: alignedFacMetar
                     )
                     upgradedState.copy(
                         practicalBriefing = FlightPracticalBriefingCoordinator.refreshBriefingForSelectedFlight(

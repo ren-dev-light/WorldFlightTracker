@@ -153,9 +153,10 @@ object LiveAtcConversationThreader {
             )
         }
 
-        // 4. Bare clearance/readback with no callsign: check immediate <= 7s opposite-role neighbor
+        // 4. Bare clearance/readback with no callsign: check immediate 1-hop (<= 7s) or 2-hop (<= 6s + <= 7s, <= 12s total)
+        //    alternating-role conversational neighbor
         if (clickedIdx >= 0) {
-            val neighborCandidates = listOfNotNull(
+            val hop1Candidate = listOf(
                 chronological.getOrNull(clickedIdx + 1) to +1,
                 chronological.getOrNull(clickedIdx - 1) to -1
             ).filter { (nb, dir) ->
@@ -169,17 +170,71 @@ object LiveAtcConversationThreader {
                         later = if (dir > 0) nb else clicked,
                         expectedDigits = nb.matchedCallsign?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() },
                         expectedPhonetic = null
+                    ) &&
+                    !hasConflictingAircraftReference(
+                        candidateText = clicked.englishText,
+                        expectedDigits = nb.matchedCallsign?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() },
+                        expectedAirlineLower = nb.matchedCallsign?.let {
+                            AtcPhraseologyEngine.extractAirlineSpokenPrefix(it)?.lowercase(Locale.US)
+                        },
+                        expectedPhoneticLower = null
                     )
             }.minByOrNull { (nb, _) ->
                 secondsBetweenTimestamps(clicked.timestampLabel, nb!!.timestampLabel)
             }?.first
 
-            if (neighborCandidates != null) {
+            if (hop1Candidate != null) {
                 return TranscriptThreadFilter(
                     anchorEntryId = clicked.id,
-                    targetCallsign = neighborCandidates.matchedCallsign?.uppercase(Locale.US),
-                    targetIcao24 = neighborCandidates.matchedIcao24,
-                    extractedCallsignDigits = neighborCandidates.matchedCallsign?.filter { it.isDigit() }?.takeIf { it.length >= 2 },
+                    targetCallsign = hop1Candidate.matchedCallsign?.uppercase(Locale.US),
+                    targetIcao24 = hop1Candidate.matchedIcao24,
+                    extractedCallsignDigits = hop1Candidate.matchedCallsign?.filter { it.isDigit() }?.takeIf { it.length >= 2 },
+                    anchorSnapshot = clicked
+                )
+            }
+
+            // 2-hop parent/child lookup for 3-turn exchanges (e.g. ATC [EVA622] -> Pilot readback -> ATC follow-up)
+            val hop2Candidate = listOf(-1, +1).mapNotNull { step ->
+                val mid = chronological.getOrNull(clickedIdx + step) ?: return@mapNotNull null
+                val far = chronological.getOrNull(clickedIdx + 2 * step) ?: return@mapNotNull null
+                if (!areCompatibleChannels(clicked, mid) || !areCompatibleChannels(mid, far)) return@mapNotNull null
+                if (!mid.matchedCallsign.isNullOrBlank() || !mid.matchedIcao24.isNullOrBlank()) return@mapNotNull null
+                if (far.matchedCallsign.isNullOrBlank() && far.matchedIcao24.isNullOrBlank()) return@mapNotNull null
+                if (mid.speakerRole == clicked.speakerRole || far.speakerRole == mid.speakerRole) return@mapNotNull null
+
+                val gapClickedToMid = secondsBetweenTimestamps(clicked.timestampLabel, mid.timestampLabel)
+                val gapMidToFar = secondsBetweenTimestamps(mid.timestampLabel, far.timestampLabel)
+                val totalSpan = secondsBetweenTimestamps(clicked.timestampLabel, far.timestampLabel)
+                if (gapClickedToMid > 6 || gapMidToFar > 7 || totalSpan > 12) return@mapNotNull null
+
+                val farDigits = far.matchedCallsign?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+                val farAirline = far.matchedCallsign?.let {
+                    AtcPhraseologyEngine.extractAirlineSpokenPrefix(it)?.lowercase(Locale.US)
+                }
+                val pair1Ok = isCleanConversationalTurnPair(
+                    earlier = if (step < 0) mid else clicked,
+                    later = if (step < 0) clicked else mid,
+                    expectedDigits = farDigits,
+                    expectedPhonetic = null
+                )
+                val pair2Ok = isCleanConversationalTurnPair(
+                    earlier = if (step < 0) far else mid,
+                    later = if (step < 0) mid else far,
+                    expectedDigits = farDigits,
+                    expectedPhonetic = null
+                )
+                if (!pair1Ok || !pair2Ok) return@mapNotNull null
+                if (hasConflictingAircraftReference(clicked.englishText, farDigits, farAirline, null)) return@mapNotNull null
+                if (hasConflictingAircraftReference(mid.englishText, farDigits, farAirline, null)) return@mapNotNull null
+                far to totalSpan
+            }.minByOrNull { it.second }?.first
+
+            if (hop2Candidate != null) {
+                return TranscriptThreadFilter(
+                    anchorEntryId = clicked.id,
+                    targetCallsign = hop2Candidate.matchedCallsign?.uppercase(Locale.US),
+                    targetIcao24 = hop2Candidate.matchedIcao24,
+                    extractedCallsignDigits = hop2Candidate.matchedCallsign?.filter { it.isDigit() }?.takeIf { it.length >= 2 },
                     anchorSnapshot = clicked
                 )
             }
@@ -327,12 +382,17 @@ object LiveAtcConversationThreader {
             }
         }
 
-        // Pass 2: Strict Option-A adjacent Q&A turn pairing (<= 7s, opposite role, same channel, no conflicting callsigns)
+        // Pass 2: Strict Option-A adjacent Q&A turn pairing (1-hop <= 7s, plus controlled 2-hop <= 6s / <= 12s total
+        // for 3-turn exchanges such as ATC instruction -> Pilot readback -> ATC follow-up on the same channel)
         val pairedIndices = HashSet<Int>()
         if (hasSpecificAircraftIdentity) {
+            data class Hop1Link(val baseIdx: Int, val hop1Idx: Int, val step: Int)
+            val hop1Links = ArrayList<Hop1Link>()
+
             for (idx in directIndices) {
                 val baseEntry = chronological[idx]
-                for (neighborIdx in intArrayOf(idx - 1, idx + 1)) {
+                for (step in intArrayOf(-1, +1)) {
+                    val neighborIdx = idx + step
                     val nb = chronological.getOrNull(neighborIdx) ?: continue
                     if (neighborIdx in directIndices) continue
                     if (!areCompatibleChannels(baseEntry, nb)) continue
@@ -340,8 +400,8 @@ object LiveAtcConversationThreader {
                     if (nb.speakerRole == baseEntry.speakerRole) continue
                     if (secondsBetweenTimestamps(baseEntry.timestampLabel, nb.timestampLabel) > 7) continue
 
-                    val earlier = if (neighborIdx < idx) nb else baseEntry
-                    val later = if (neighborIdx < idx) baseEntry else nb
+                    val earlier = if (step < 0) nb else baseEntry
+                    val later = if (step < 0) baseEntry else nb
                     if (!isCleanConversationalTurnPair(
                             earlier = earlier,
                             later = later,
@@ -362,7 +422,66 @@ object LiveAtcConversationThreader {
                     }
                     pairedIndices.add(neighborIdx)
                     contextPairedIds.add(nb.id)
+                    hop1Links.add(Hop1Link(baseIdx = idx, hop1Idx = neighborIdx, step = step))
                 }
+            }
+
+            // Controlled 2nd hop for 3-turn alternating back-and-forth (e.g. ATC [EVA622] -> Pilot -> ATC follow-up)
+            for (link in hop1Links) {
+                val baseEntry = chronological[link.baseIdx]
+                val hop1Entry = chronological[link.hop1Idx]
+                val hop2Idx = link.hop1Idx + link.step
+                val hop2Entry = chronological.getOrNull(hop2Idx) ?: continue
+                if (hop2Idx in directIndices || hop2Idx in pairedIndices) continue
+                if (!areCompatibleChannels(hop1Entry, hop2Entry)) continue
+                if (!hop2Entry.matchedCallsign.isNullOrBlank() || !hop2Entry.matchedIcao24.isNullOrBlank()) continue
+                if (hop2Entry.speakerRole == hop1Entry.speakerRole) continue
+
+                val hop2GapSec = secondsBetweenTimestamps(hop1Entry.timestampLabel, hop2Entry.timestampLabel)
+                val totalSpanSec = secondsBetweenTimestamps(baseEntry.timestampLabel, hop2Entry.timestampLabel)
+                if (hop2GapSec > 6 || totalSpanSec > 12) continue
+
+                val earlier = if (link.step < 0) hop2Entry else hop1Entry
+                val later = if (link.step < 0) hop1Entry else hop2Entry
+                if (!isCleanConversationalTurnPair(
+                        earlier = earlier,
+                        later = later,
+                        expectedDigits = flightDigits,
+                        expectedPhonetic = phoneticTailLower
+                    )
+                ) {
+                    continue
+                }
+                if (hasConflictingAircraftReference(
+                        candidateText = hop2Entry.englishText,
+                        expectedDigits = flightDigits,
+                        expectedAirlineLower = airlinePrefixLower,
+                        expectedPhoneticLower = phoneticTailLower
+                    )
+                ) {
+                    continue
+                }
+
+                // Never steal an unbadged opening prompt/reply that belongs more tightly to an adjacent different aircraft
+                val beyond = chronological.getOrNull(hop2Idx + link.step)
+                if (beyond != null &&
+                    areCompatibleChannels(hop2Entry, beyond) &&
+                    beyond.speakerRole != hop2Entry.speakerRole &&
+                    secondsBetweenTimestamps(hop2Entry.timestampLabel, beyond.timestampLabel) <= hop2GapSec &&
+                    isExplicitlyDifferentAircraft(
+                        entry = beyond,
+                        expectedCallsign = callsign,
+                        expectedIcao24 = icao24,
+                        expectedDigits = flightDigits,
+                        expectedAirlineLower = airlinePrefixLower,
+                        expectedPhoneticLower = phoneticTailLower
+                    )
+                ) {
+                    continue
+                }
+
+                pairedIndices.add(hop2Idx)
+                contextPairedIds.add(hop2Entry.id)
             }
         }
 
@@ -444,12 +563,39 @@ object LiveAtcConversationThreader {
                 return true
             }
         }
+        if (AtcCallsignMatcher.hasConflictingSpokenAirlineName(candidateText, expectedAirlineLower)) {
+            return true
+        }
         val otherFlightNums = extractAllNonTelemetryFlightNumbers(candidateText)
         if (otherFlightNums.isNotEmpty()) {
             if (expectedDigits == null) return true
             if (otherFlightNums.any { it != expectedDigits }) return true
         }
         return false
+    }
+
+    private fun isExplicitlyDifferentAircraft(
+        entry: LiveAtcTranscriptEntry,
+        expectedCallsign: String?,
+        expectedIcao24: String?,
+        expectedDigits: String?,
+        expectedAirlineLower: String?,
+        expectedPhoneticLower: String?
+    ): Boolean {
+        if (!entry.matchedIcao24.isNullOrBlank() && expectedIcao24 != null && entry.matchedIcao24 != expectedIcao24) {
+            return true
+        }
+        if (!entry.matchedCallsign.isNullOrBlank()) {
+            if (expectedCallsign == null || !entry.matchedCallsign.equals(expectedCallsign, ignoreCase = true)) {
+                return true
+            }
+        }
+        return hasConflictingAircraftReference(
+            candidateText = entry.englishText,
+            expectedDigits = expectedDigits,
+            expectedAirlineLower = expectedAirlineLower,
+            expectedPhoneticLower = expectedPhoneticLower
+        )
     }
 
     internal fun extractPseudoCallsignInfo(englishText: String): PseudoCallsignInfo? {

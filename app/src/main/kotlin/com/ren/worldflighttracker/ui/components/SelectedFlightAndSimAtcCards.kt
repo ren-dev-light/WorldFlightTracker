@@ -644,7 +644,7 @@ internal fun AirportRunwaySummaryBar(
     onZoomToRunways: (() -> Unit)?
 ) {
     val runways = remember(airport.icao) { WorldAirportCatalog.runwaysForAirport(airport.icao) }
-    if (runways.isEmpty()) return
+    if (runways.isEmpty() && onZoomToRunways == null) return
 
     val rwySummary = remember(runways, highlightedRunwayIdents) {
         runways.joinToString(" · ") { rwy ->
@@ -653,6 +653,7 @@ internal fun AirportRunwaySummaryBar(
             if (leHi || heHi) "★${rwy.pairLabel}" else rwy.pairLabel
         }
     }
+    val hasActiveHighlight = runways.isNotEmpty() && highlightedRunwayIdents.isNotEmpty()
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -660,10 +661,14 @@ internal fun AirportRunwaySummaryBar(
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
-            text = tr("滑走路: $rwySummary", "Runways: $rwySummary"),
+            text = if (runways.isNotEmpty()) {
+                tr("滑走路: $rwySummary", "Runways: $rwySummary")
+            } else {
+                tr("滑走路: 詳細番号データなし（小型飛行場）", "Runways: Unlisted small airfield")
+            },
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (highlightedRunwayIdents.isNotEmpty()) FontWeight.Bold else FontWeight.Medium,
-            color = if (highlightedRunwayIdents.isNotEmpty()) {
+            fontWeight = if (hasActiveHighlight) FontWeight.Bold else FontWeight.Medium,
+            color = if (hasActiveHighlight) {
                 MaterialTheme.colorScheme.primary
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -690,7 +695,11 @@ internal fun AirportRunwaySummaryBar(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = tr("滑走路を地図で表示", "Show Runways"),
+                    text = if (runways.isNotEmpty()) {
+                        tr("滑走路を地図で表示", "Show Runways")
+                    } else {
+                        tr("空港を地図で表示", "Show Airport")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold
                 )

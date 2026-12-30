@@ -171,15 +171,16 @@ object AircraftCategoryCatalog {
         return aircraftType.trim().uppercase(Locale.US) in rotorcraftIcaoTypes
     }
 
-    fun classify(flight: FlightState): AirframeCategory {
-        if (isRotorcraftType(flight.aircraftType)) {
-            return AirframeCategory.ROTORCRAFT_HELICOPTER
-        }
-        val cs = flight.displayCallsign.uppercase(Locale.US)
-        if (explicitHeliCallsignPrefixes.any { cs.startsWith(it) } ||
+    fun isHelicopterCallsign(rawCallsign: String?): Boolean {
+        if (rawCallsign.isNullOrBlank()) return false
+        val cs = rawCallsign.trim().uppercase(Locale.US)
+        return explicitHeliCallsignPrefixes.any { cs.startsWith(it) } ||
             europeanMedevacCallsignRegex.matches(cs) ||
             europeanPoliceCallsignRegex.matches(cs)
-        ) {
+    }
+
+    fun classify(flight: FlightState): AirframeCategory {
+        if (isRotorcraftType(flight.aircraftType) || isHelicopterCallsign(flight.displayCallsign)) {
             return AirframeCategory.ROTORCRAFT_HELICOPTER
         }
         return AirframeCategory.FIXED_WING

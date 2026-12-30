@@ -227,7 +227,14 @@ enum class AtcSpeakerRole(val badgeLabelJa: String, val badgeLabelEn: String) {
     CONTROLLER("管制官 (ATC)", "Controller (ATC)"),
     PILOT("パイロット (航空機)", "Pilot (Aircraft)");
 
-    fun badgeLabel(lang: UiLanguage): String = if (lang == UiLanguage.EN) badgeLabelEn else badgeLabelJa
+    fun badgeLabel(lang: UiLanguage, isHelicopter: Boolean = false): String = when (this) {
+        CONTROLLER -> if (lang == UiLanguage.EN) badgeLabelEn else badgeLabelJa
+        PILOT -> if (isHelicopter) {
+            if (lang == UiLanguage.EN) "Pilot (Helicopter)" else "パイロット (ヘリコプター)"
+        } else {
+            if (lang == UiLanguage.EN) badgeLabelEn else badgeLabelJa
+        }
+    }
 }
 
 @Serializable
@@ -238,7 +245,8 @@ data class AtcTransmission(
     val frequencyMhz: String,
     val englishText: String,
     val japaneseTranslation: String,
-    val isSelectedAircraft: Boolean = true
+    val isSelectedAircraft: Boolean = true,
+    val isHelicopterPilot: Boolean = false
 )
 
 @Serializable
@@ -414,7 +422,8 @@ data class LiveAtcTranscriptEntry(
     val translatedText: String,
     val targetLanguageCode: String = "JA",
     val channelTitle: String = "",
-    val airportIcao: String? = null
+    val airportIcao: String? = null,
+    val isHelicopterPilot: Boolean = false
 )
 
 data class TranscriptThreadFilter(

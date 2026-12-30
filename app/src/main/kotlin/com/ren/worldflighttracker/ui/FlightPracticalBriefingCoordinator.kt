@@ -125,12 +125,17 @@ internal object FlightPracticalBriefingCoordinator {
         val effDest = state.destinationAirport
             ?: WorldAirportCatalog.findByIcaoOrIata(byok?.arrIcao ?: byok?.arrIata)
 
+        val targetDestOrLocalIcao = effDest?.icao ?: state.facilityContext?.airport?.icao
         val origMetar = enrichment?.originMetar
             ?: state.practicalBriefing?.originMetar?.takeIf { it.icao == effOrigin?.icao }
             ?: state.currentMetar?.takeIf { it.icao == effOrigin?.icao }
         val destMetar = enrichment?.destinationMetar
-            ?: state.practicalBriefing?.destinationMetar?.takeIf { it.icao == effDest?.icao }
-            ?: state.currentMetar?.takeIf { effDest == null || it.icao == effDest.icao }
+            ?: state.practicalBriefing?.destinationMetar?.takeIf {
+                targetDestOrLocalIcao == null || it.icao.equals(targetDestOrLocalIcao, ignoreCase = true)
+            }
+            ?: state.currentMetar?.takeIf {
+                targetDestOrLocalIcao == null || it.icao.equals(targetDestOrLocalIcao, ignoreCase = true)
+            }
 
         return FlightEtaAndDelayAnalyzer.analyze(
             selectedFlight = sel,

@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ren.worldflighttracker.audio.AudioRouteOption
 import com.ren.worldflighttracker.data.AiTranscriptionConfig
+import com.ren.worldflighttracker.data.AircraftCategoryCatalog
 import com.ren.worldflighttracker.data.WorldAirportCatalog
 import com.ren.worldflighttracker.domain.atc.AtcPhraseologyEngine
 import com.ren.worldflighttracker.domain.model.ActiveRadioMode
@@ -137,6 +139,7 @@ fun AtcRadioConsolePane(
     onOpenAiSettings: (() -> Unit)? = null,
     onClearLiveAtcTranscripts: (() -> Unit)? = null,
     onSelectFlightFromGuide: ((String) -> Unit)? = null,
+    highlightedRunwayAirportIcao: String? = null,
     highlightedRunwayIdents: Set<String> = emptySet(),
     onFocusAirportRunways: ((AirportHub) -> Unit)? = null,
     onFocusOnRadar: () -> Unit,
@@ -147,6 +150,11 @@ fun AtcRadioConsolePane(
 ) {
     val lang = LocalUiLanguage.current
     val scrollState = rememberScrollState()
+    val helicopterIcao24s = remember(allFlights) {
+        allFlights.asSequence()
+            .filter { AircraftCategoryCatalog.isHelicopter(it) }
+            .mapTo(HashSet()) { it.icao24 }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -205,9 +213,17 @@ fun AtcRadioConsolePane(
                                         fontWeight = FontWeight.Bold
                                     )
                                     if (activeLocalAirport != null) {
+                                        val localBarHighlights = if (
+                                            highlightedRunwayAirportIcao == null ||
+                                            highlightedRunwayAirportIcao.equals(activeLocalAirport.icao, ignoreCase = true)
+                                        ) {
+                                            highlightedRunwayIdents
+                                        } else {
+                                            emptySet()
+                                        }
                                         AirportRunwaySummaryBar(
                                             airport = activeLocalAirport,
-                                            highlightedRunwayIdents = highlightedRunwayIdents,
+                                            highlightedRunwayIdents = localBarHighlights,
                                             onZoomToRunways = onFocusAirportRunways?.let { cb -> { cb(activeLocalAirport) } }
                                         )
                                     }
@@ -228,6 +244,8 @@ fun AtcRadioConsolePane(
                                         lastActivityNote = aiLastActivityNote,
                                         transcripts = liveAtcTranscripts,
                                         activeThreadFilter = activeTranscriptFilter,
+                                        activeRadioAirport = activeLocalAirport,
+                                        helicopterIcao24s = helicopterIcao24s,
                                         onToggleTranscriptThread = { onToggleTranscriptFilter?.invoke(it) },
                                         onClearTranscriptThread = { onClearTranscriptFilter?.invoke() },
                                         onToggleTranscription = { onToggleAiTranscription?.invoke() },
@@ -262,9 +280,17 @@ fun AtcRadioConsolePane(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
+                                    val liveBarHighlights = if (
+                                        highlightedRunwayAirportIcao == null ||
+                                        highlightedRunwayAirportIcao.equals(activeLiveAirport.icao, ignoreCase = true)
+                                    ) {
+                                        highlightedRunwayIdents
+                                    } else {
+                                        emptySet()
+                                    }
                                     AirportRunwaySummaryBar(
                                         airport = activeLiveAirport,
-                                        highlightedRunwayIdents = highlightedRunwayIdents,
+                                        highlightedRunwayIdents = liveBarHighlights,
                                         onZoomToRunways = onFocusAirportRunways?.let { cb -> { cb(activeLiveAirport) } }
                                     )
                                     LiveAtcInPaneConsoleSection(
@@ -293,6 +319,8 @@ fun AtcRadioConsolePane(
                                         lastActivityNote = aiLastActivityNote,
                                         transcripts = liveAtcTranscripts,
                                         activeThreadFilter = activeTranscriptFilter,
+                                        activeRadioAirport = activeLiveAirport,
+                                        helicopterIcao24s = helicopterIcao24s,
                                         onToggleTranscriptThread = { onToggleTranscriptFilter?.invoke(it) },
                                         onClearTranscriptThread = { onClearTranscriptFilter?.invoke() },
                                         onToggleTranscription = { onToggleAiTranscription?.invoke() },
@@ -564,18 +592,55 @@ fun AtcRadioConsolePane(
                         }
 
                         if (facilityContext != null) {
+                            val activeLiveAirportHub = liveAtcSession
+                                ?.takeIf { activeRadioMode != ActiveRadioMode.LOCAL_SDR_STREAM }
+                                ?.let { sess ->
+                                    sess.airportHub ?: WorldAirportCatalog.findByIcao(sess.airportIcao)
+                                }
+                            val activeLocalAirportHub = if (
+                                activeRadioMode == ActiveRadioMode.LOCAL_SDR_STREAM && localSdrSession != null
+                            ) {
+                                localSdrSession.airportHub
+                                    ?: localSdrSession.airportIcao.takeIf(String::isNotBlank)?.let(WorldAirportCatalog::findByIcao)
+                            } else {
+                                null
+                            }
+                            val activeRadioAirport = activeLocalAirportHub ?: activeLiveAirportHub
+                            val primaryRunwayAndGuideAirport = activeRadioAirport ?: facilityContext.airport
+                            val primaryBarHighlights = if (
+                                highlightedRunwayAirportIcao == null ||
+                                highlightedRunwayAirportIcao.equals(primaryRunwayAndGuideAirport.icao, ignoreCase = true)
+                            ) {
+                                highlightedRunwayIdents
+                            } else {
+                                emptySet()
+                            }
+                            val isRadioOnDifferentAirport = activeRadioAirport != null &&
+                                !activeRadioAirport.icao.equals(facilityContext.airport.icao, ignoreCase = true)
+
                             Text(
-                                text = tr(
-                                    "最寄り管制空港: ${facilityContext.airport.displayNameWithCodes(lang)} · 距離 ${"%.1f".format(facilityContext.distanceNm)} NM",
-                                    "Nearest ATC Airport: ${facilityContext.airport.displayNameWithCodes(lang)} · ${"%.1f".format(facilityContext.distanceNm)} NM"
-                                ),
+                                text = when {
+                                    isRadioOnDifferentAirport -> tr(
+                                        "受信中の管制空港: ${activeRadioAirport.displayNameWithCodes(lang)}",
+                                        "Active Radio Airport: ${activeRadioAirport.displayNameWithCodes(lang)}"
+                                    )
+                                    activeRadioAirport != null -> tr(
+                                        "受信中の管制空港: ${facilityContext.airport.displayNameWithCodes(lang)} · 距離 ${"%.1f".format(facilityContext.distanceNm)} NM",
+                                        "Active Radio Airport: ${facilityContext.airport.displayNameWithCodes(lang)} · ${"%.1f".format(facilityContext.distanceNm)} NM"
+                                    )
+                                    else -> tr(
+                                        "最寄り管制空港: ${facilityContext.airport.displayNameWithCodes(lang)} · 距離 ${"%.1f".format(facilityContext.distanceNm)} NM",
+                                        "Nearest ATC Airport: ${facilityContext.airport.displayNameWithCodes(lang)} · ${"%.1f".format(facilityContext.distanceNm)} NM"
+                                    )
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("live_atc_primary_airport_header")
                             )
                             AirportRunwaySummaryBar(
-                                airport = facilityContext.airport,
-                                highlightedRunwayIdents = highlightedRunwayIdents,
-                                onZoomToRunways = onFocusAirportRunways?.let { cb -> { cb(facilityContext.airport) } }
+                                airport = primaryRunwayAndGuideAirport,
+                                highlightedRunwayIdents = primaryBarHighlights,
+                                onZoomToRunways = onFocusAirportRunways?.let { cb -> { cb(primaryRunwayAndGuideAirport) } }
                             )
 
                             val recHint = AtcPhraseologyEngine.recommendLiveAtcChannelHint(
@@ -583,6 +648,14 @@ fun AtcRadioConsolePane(
                                 facilityContext.distanceNm,
                                 lang
                             )
+                            val selectedSwitchHeader = if (isRadioOnDifferentAirport) {
+                                tr(
+                                    "選択機 (${selectedFlight.displayCallsign}) の最寄り管制: ${facilityContext.airport.displayNameWithCodes(lang)} · 距離 ${"%.1f".format(facilityContext.distanceNm)} NM",
+                                    "Selected Aircraft (${selectedFlight.displayCallsign}) Nearest ATC: ${facilityContext.airport.displayNameWithCodes(lang)} · ${"%.1f".format(facilityContext.distanceNm)} NM"
+                                )
+                            } else {
+                                null
+                            }
                             var preferLocalSourceInDualCard by rememberSaveable(
                                 facilityContext.airport.icao,
                                 hasLocalSdrStream
@@ -623,6 +696,7 @@ fun AtcRadioConsolePane(
                                         recommendedHintJa = recHint,
                                         session = liveAtcSession,
                                         controller = liveAtcWebController,
+                                        selectedAircraftSwitchHeader = selectedSwitchHeader,
                                         onStartForAirport = { hub, url ->
                                             if (onOpenLiveAtcMiniPlayer != null) {
                                                 onOpenLiveAtcMiniPlayer(hub, url)
@@ -647,6 +721,8 @@ fun AtcRadioConsolePane(
                                     lastActivityNote = aiLastActivityNote,
                                     transcripts = liveAtcTranscripts,
                                     activeThreadFilter = activeTranscriptFilter,
+                                    activeRadioAirport = activeRadioAirport ?: facilityContext.airport,
+                                    helicopterIcao24s = helicopterIcao24s,
                                     onToggleTranscriptThread = { onToggleTranscriptFilter?.invoke(it) },
                                     onClearTranscriptThread = { onClearTranscriptFilter?.invoke() },
                                     onToggleTranscription = { onToggleAiTranscription?.invoke() },
@@ -675,6 +751,8 @@ fun AtcRadioConsolePane(
                                     lastActivityNote = aiLastActivityNote,
                                     transcripts = liveAtcTranscripts,
                                     activeThreadFilter = activeTranscriptFilter,
+                                    activeRadioAirport = activeRadioAirport ?: facilityContext.airport,
+                                    helicopterIcao24s = helicopterIcao24s,
                                     onToggleTranscriptThread = { onToggleTranscriptFilter?.invoke(it) },
                                     onClearTranscriptThread = { onClearTranscriptFilter?.invoke() },
                                     onToggleTranscription = { onToggleAiTranscription?.invoke() },
@@ -683,6 +761,14 @@ fun AtcRadioConsolePane(
                                     onSelectFlightOnRadar = { icao24 -> onSelectFlightFromGuide?.invoke(icao24) }
                                 )
                             } else {
+                                if (selectedSwitchHeader != null) {
+                                    Text(
+                                        text = selectedSwitchHeader,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                                 Text(
                                     text = WorldAirportCatalog.restrictionNoticeForAirport(
                                         facilityContext.airport,
@@ -796,6 +882,8 @@ fun AtcRadioConsolePane(
                                         lastActivityNote = aiLastActivityNote,
                                         transcripts = liveAtcTranscripts,
                                         activeThreadFilter = activeTranscriptFilter,
+                                        activeRadioAirport = activeRadioAirport,
+                                        helicopterIcao24s = helicopterIcao24s,
                                         onToggleTranscriptThread = { onToggleTranscriptFilter?.invoke(it) },
                                         onClearTranscriptThread = { onClearTranscriptFilter?.invoke() },
                                         onToggleTranscription = { onToggleAiTranscription?.invoke() },
@@ -807,7 +895,7 @@ fun AtcRadioConsolePane(
                             }
 
                             NearbyRadioCallsignGuideSection(
-                                referenceAirport = facilityContext.airport,
+                                referenceAirport = primaryRunwayAndGuideAirport,
                                 selectedIcao24 = selectedFlight.icao24,
                                 allFlights = allFlights,
                                 onSelectFlight = { icao24 -> onSelectFlightFromGuide?.invoke(icao24) },
@@ -839,10 +927,10 @@ fun AtcRadioConsolePane(
                             val fullTranscriptText = transmissions.joinToString("\n\n") { tx ->
                                 val prefix = if (tx.id == activeTransmissionId) "▶ " else ""
                                 if (lang == UiLanguage.EN) {
-                                    "$prefix[${tx.speakerRole.badgeLabel(lang)} · ${tx.stationOrCallsign} (${tx.frequencyMhz} MHz)]\n" +
+                                    "$prefix[${tx.speakerRole.badgeLabel(lang, tx.isHelicopterPilot)} · ${tx.stationOrCallsign} (${tx.frequencyMhz} MHz)]\n" +
                                         tx.englishText
                                 } else {
-                                    "$prefix[${tx.speakerRole.badgeLabel(lang)} · ${tx.stationOrCallsign} (${tx.frequencyMhz} MHz)]\n" +
+                                    "$prefix[${tx.speakerRole.badgeLabel(lang, tx.isHelicopterPilot)} · ${tx.stationOrCallsign} (${tx.frequencyMhz} MHz)]\n" +
                                         "EN: ${tx.englishText}\n" +
                                         "訳: ${tx.japaneseTranslation}"
                                 }

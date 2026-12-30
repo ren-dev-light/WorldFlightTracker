@@ -183,34 +183,18 @@ internal object ApproachDestinationResolver {
     ): AirportHub? {
         WorldAirportCatalog.findByIcao(flight.destinationAirportIcao)?.let { return it }
 
+        // Rotorcraft / helicopters without an explicit filed destination fly local patrol, EMS, or
+        // point-to-point helipad missions and must never be assigned inferred commercial airline destinations.
+        if (AircraftCategoryCatalog.isHelicopter(flight)) {
+            return null
+        }
+
         if (flight.onGround) {
             return WorldAirportCatalog.findNearestAirport(
                 flight.latitude,
                 flight.longitude,
                 includeNonScheduledGround = true
             )?.takeIf { it.second <= 5.5 }?.first
-        }
-
-        // Rotorcraft / helicopters without an explicit filed destination typically fly local patrol,
-        // EMS, or point-to-point helipad missions: only infer an airport when directly approaching within 3.5 NM.
-        if (AircraftCategoryCatalog.isHelicopter(flight)) {
-            val nearHit = WorldAirportCatalog.findNearestAirport(
-                lat = flight.latitude,
-                lon = flight.longitude,
-                includeNonScheduledGround = true
-            )
-            if (nearHit != null && nearHit.second <= 3.5 && flight.altitudeFeet <= 2_500 && flight.verticalRateFpm <= -150) {
-                val brg = FlightGeodesic.initialBearingDeg(
-                    flight.latitude,
-                    flight.longitude,
-                    nearHit.first.latitude,
-                    nearHit.first.longitude
-                )
-                if (FlightGeodesic.angularHeadingDifference(flight.headingDeg.toDouble(), brg) <= 32.0) {
-                    return nearHit.first
-                }
-            }
-            return null
         }
 
         // 1. Low-altitude runway extended-centerline lock (< 9,500 ft within 22 NM)

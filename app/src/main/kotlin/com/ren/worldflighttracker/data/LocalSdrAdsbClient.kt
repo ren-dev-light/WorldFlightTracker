@@ -95,7 +95,7 @@ object LocalSdrAdsbClient {
             conn.requestMethod = "GET"
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
-            conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.0 (Local SDR Client)")
+            conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.1 (Local SDR Client)")
             conn.setRequestProperty("Accept", "application/json")
             if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader().use { it.readText() }

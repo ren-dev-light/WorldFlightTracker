@@ -136,7 +136,10 @@ internal object FlightSelectionAndRefreshReducer {
         val updatedTrack = partitionedRefresh?.activeLegPoints ?: prev.traveledTrack
 
         val (refreshedDestination, refreshedIsConfirmed) = if (updatedSelected != null) {
+            val isUpdatedRotorcraft = AircraftCategoryCatalog.isHelicopter(updatedSelected)
             when {
+                isUpdatedRotorcraft && updatedSelected.destinationAirportIcao == null ->
+                    null to false
                 updatedSelected.onGround &&
                     (!prev.selectedFlight.onGround || updatedTrack.any { it.altitudeFeet >= 1200 }) -> {
                     val rec = WorldAirportCatalog.reconcileRouteWithTrack(
@@ -182,11 +185,25 @@ internal object FlightSelectionAndRefreshReducer {
             prev.plannedSegments
         }
 
+        val updatedFacility = if (updatedSelected != null) {
+            AtcPhraseologyEngine.resolveFacilityContext(
+                flight = updatedSelected,
+                destinationAirport = refreshedDestination,
+                originAirport = prev.originAirport
+            )
+        } else {
+            prev.facilityContext
+        }
+
         val refreshedBriefing = if (updatedSelected != null) {
             val prevBriefing = prev.practicalBriefing
             val byok = prevBriefing?.byokSchedule
-            val matchingDestMetar = prevBriefing?.destinationMetar?.takeIf { it.icao == refreshedDestination?.icao }
-                ?: prev.currentMetar?.takeIf { it.icao == refreshedDestination?.icao }
+            val targetDestOrLocalIcao = refreshedDestination?.icao ?: updatedFacility?.airport?.icao
+            val matchingDestMetar = prevBriefing?.destinationMetar?.takeIf {
+                targetDestOrLocalIcao != null && it.icao.equals(targetDestOrLocalIcao, ignoreCase = true)
+            } ?: prev.currentMetar?.takeIf {
+                targetDestOrLocalIcao != null && it.icao.equals(targetDestOrLocalIcao, ignoreCase = true)
+            }
             FlightEtaAndDelayAnalyzer.analyze(
                 selectedFlight = updatedSelected,
                 queryCallsign = updatedSelected.displayCallsign,
@@ -224,15 +241,6 @@ internal object FlightSelectionAndRefreshReducer {
                 ) <= 6.0) ||
                 updatedTrack.any { it.altitudeFeet >= 1200 }
             )
-        val updatedFacility = if (updatedSelected != null) {
-            AtcPhraseologyEngine.resolveFacilityContext(
-                flight = updatedSelected,
-                destinationAirport = refreshedDestination,
-                originAirport = prev.originAirport
-            )
-        } else {
-            prev.facilityContext
-        }
         val facilityChanged = updatedFacility?.airport?.icao != prev.facilityContext?.airport?.icao
         val refreshedDialogue = if (
             updatedSelected != null &&
@@ -325,9 +333,14 @@ internal object FlightSelectionAndRefreshReducer {
         flight: FlightState,
         nowSelectMono: Long
     ): FlightTrackerUiState {
+        val isRotorcraft = AircraftCategoryCatalog.isHelicopter(flight)
         val embeddedOrigin = WorldAirportCatalog.findByIcao(flight.originAirportIcao)
         val embeddedDest = WorldAirportCatalog.findByIcao(flight.destinationAirportIcao)
-        val initialDest = embeddedDest ?: WorldAirportCatalog.inferDestinationAirport(flight)
+        val initialDest = if (isRotorcraft) {
+            embeddedDest
+        } else {
+            embeddedDest ?: WorldAirportCatalog.inferDestinationAirport(flight)
+        }
         val hasEmbeddedConfirmed = embeddedDest != null
 
         val catalogAirline = AirlineCatalog.resolveFromCallsign(flight.displayCallsign, flight.registration)
@@ -351,13 +364,14 @@ internal object FlightSelectionAndRefreshReducer {
             isSelected = true
         )
 
+        val initialDestOrLocalIcao = (initialDest ?: facility.airport).icao
         val initialBriefing = FlightEtaAndDelayAnalyzer.analyze(
             selectedFlight = flight,
             queryCallsign = flight.displayCallsign,
             originAirport = embeddedOrigin,
             destinationAirport = initialDest,
             originMetar = prev.currentMetar?.takeIf { it.icao == embeddedOrigin?.icao },
-            destinationMetar = prev.currentMetar?.takeIf { it.icao == initialDest?.icao },
+            destinationMetar = prev.currentMetar?.takeIf { it.icao.equals(initialDestOrLocalIcao, ignoreCase = true) },
             byokSchedule = null,
             allFlights = prev.allFlights,
             isLookupLoading = true
@@ -376,7 +390,7 @@ internal object FlightSelectionAndRefreshReducer {
             originAirport = embeddedOrigin,
             destinationAirport = initialDest,
             isRouteConfirmedSchedule = hasEmbeddedConfirmed,
-            isRouteLookupInProgress = !hasEmbeddedConfirmed && flight.callsign.isNotBlank(),
+            isRouteLookupInProgress = !hasEmbeddedConfirmed && !isRotorcraft && flight.callsign.isNotBlank(),
             selectedAirlineDisplay = catalogAirline?.displayLabel(prev.uiLanguage),
             selectedCallsignIata = null,
             practicalBriefing = initialBriefing,
@@ -418,6 +432,75 @@ internal object FlightSelectionAndRefreshReducer {
                 hasActiveLiveAtcAudio(prev) -> ActiveRadioMode.LIVE_ATC_EXTERNAL
                 else -> ActiveRadioMode.NONE
             }
+        )
+    }
+
+    /**
+     * Immediately applies a fast schedule-DB route lookup (`~200-350 ms`) to the selected aircraft's
+     * destination, planned route, and ATC facility/switch button without waiting 3-5 seconds for
+     * historical OpenSky track points to finish downloading.
+     */
+    fun applyEarlyRouteResolution(
+        prev: FlightTrackerUiState,
+        targetIcao24: String,
+        rawRoute: FlightRouteInfo?
+    ): FlightTrackerUiState {
+        val curSel = prev.selectedFlight
+        if (curSel == null || curSel.icao24 != targetIcao24 || rawRoute == null) return prev
+        if (AircraftCategoryCatalog.isHelicopter(curSel)) {
+            return prev.copy(isRouteLookupInProgress = false)
+        }
+
+        val candidateOrigin = rawRoute.origin ?: prev.originAirport
+        val candidateDest = rawRoute.destination
+            ?: prev.destinationAirport?.takeIf { prev.isRouteConfirmedSchedule }
+        val hasDbConfirmed = rawRoute.isConfirmedSchedule ||
+            prev.isRouteConfirmedSchedule ||
+            curSel.destinationAirportIcao != null
+
+        val reconciled = WorldAirportCatalog.reconcileRouteWithTrack(
+            flight = curSel,
+            dbOrigin = candidateOrigin,
+            dbDestination = candidateDest,
+            hasConfirmedDbSource = hasDbConfirmed,
+            recentTrack = prev.traveledTrack
+        )
+        val updatedFacility = AtcPhraseologyEngine.resolveFacilityContext(
+            flight = curSel,
+            destinationAirport = reconciled.destination,
+            originAirport = reconciled.origin
+        )
+        val alignedMetar = prev.currentMetar?.takeIf {
+            it.icao.equals(updatedFacility.airport.icao, ignoreCase = true)
+        }
+        val updatedPlanned = FlightGeodesic.computePlannedRouteSegments(
+            flight = curSel,
+            destination = reconciled.destination,
+            landingWindDirDeg = alignedMetar?.windDirDeg
+        )
+        val catalogAirline = AirlineCatalog.resolveFromCallsign(
+            curSel.displayCallsign,
+            curSel.registration
+        ) ?: AirlineCatalog.resolveByCode(rawRoute.airlineIcao ?: rawRoute.airlineIata)
+        val airlineLabel = when {
+            catalogAirline != null -> catalogAirline.displayLabel(prev.uiLanguage)
+            !rawRoute.airlineNameEn.isNullOrBlank() -> {
+                val code = rawRoute.airlineIata ?: rawRoute.airlineIcao ?: ""
+                if (code.isNotBlank()) "${rawRoute.airlineNameEn} ($code)" else rawRoute.airlineNameEn
+            }
+            else -> prev.selectedAirlineDisplay
+        }
+
+        return prev.copy(
+            originAirport = reconciled.origin,
+            destinationAirport = reconciled.destination,
+            isRouteConfirmedSchedule = reconciled.isConfirmedSchedule,
+            isRouteLookupInProgress = false,
+            selectedAirlineDisplay = airlineLabel,
+            selectedCallsignIata = rawRoute.callsignIata ?: prev.selectedCallsignIata,
+            facilityContext = updatedFacility,
+            currentMetar = alignedMetar,
+            plannedSegments = updatedPlanned
         )
     }
 
@@ -549,15 +632,32 @@ internal object FlightSelectionAndRefreshReducer {
             activeFlight
         )
         val mergedTrack = partitionedTrack.activeLegPoints
-        val candidateDbOrigin = rawRoute?.origin
-            ?: prev.originAirport
-            ?: WorldAirportCatalog.findByIcao(activeFlight.originAirportIcao)
-        val candidateDbDest = rawRoute?.destination
-            ?: prev.destinationAirport?.takeIf { prev.isRouteConfirmedSchedule }
-            ?: WorldAirportCatalog.findByIcao(activeFlight.destinationAirportIcao)
-        val hasDbConfirmed = rawRoute?.isConfirmedSchedule == true ||
-            prev.isRouteConfirmedSchedule ||
+        val isRotorcraft = AircraftCategoryCatalog.isHelicopter(activeFlight)
+        // Crowdsourced airline route DBs can collide 2-letter police/tactical helicopter callsigns with
+        // commercial IATA carrier prefixes (e.g. police "PD50" colliding with Porter Airlines "PD"):
+        // never apply commercial schedule-DB routes or airline names to rotorcraft.
+        val effectiveRawRoute = rawRoute?.takeUnless { isRotorcraft }
+        val candidateDbOrigin = if (isRotorcraft) {
+            WorldAirportCatalog.findByIcao(activeFlight.originAirportIcao)
+        } else {
+            effectiveRawRoute?.origin
+                ?: prev.originAirport
+                ?: WorldAirportCatalog.findByIcao(activeFlight.originAirportIcao)
+        }
+        val candidateDbDest = if (isRotorcraft) {
+            WorldAirportCatalog.findByIcao(activeFlight.destinationAirportIcao)
+        } else {
+            effectiveRawRoute?.destination
+                ?: prev.destinationAirport?.takeIf { prev.isRouteConfirmedSchedule }
+                ?: WorldAirportCatalog.findByIcao(activeFlight.destinationAirportIcao)
+        }
+        val hasDbConfirmed = if (isRotorcraft) {
             activeFlight.destinationAirportIcao != null
+        } else {
+            effectiveRawRoute?.isConfirmedSchedule == true ||
+                prev.isRouteConfirmedSchedule ||
+                activeFlight.destinationAirportIcao != null
+        }
 
         val reconciled = WorldAirportCatalog.reconcileRouteWithTrack(
             flight = activeFlight,
@@ -570,15 +670,16 @@ internal object FlightSelectionAndRefreshReducer {
         val catalogAirline = AirlineCatalog.resolveFromCallsign(
             activeFlight.displayCallsign,
             activeFlight.registration
-        ) ?: rawRoute?.let { r ->
+        ) ?: effectiveRawRoute?.let { r ->
             AirlineCatalog.resolveByCode(r.airlineIcao ?: r.airlineIata)
         }
         val airlineLabel = when {
             catalogAirline != null -> catalogAirline.displayLabel(prev.uiLanguage)
-            rawRoute != null && !rawRoute.airlineNameEn.isNullOrBlank() -> {
-                val code = rawRoute.airlineIata ?: rawRoute.airlineIcao ?: ""
-                if (code.isNotBlank()) "${rawRoute.airlineNameEn} ($code)" else rawRoute.airlineNameEn
+            effectiveRawRoute != null && !effectiveRawRoute.airlineNameEn.isNullOrBlank() -> {
+                val code = effectiveRawRoute.airlineIata ?: effectiveRawRoute.airlineIcao ?: ""
+                if (code.isNotBlank()) "${effectiveRawRoute.airlineNameEn} ($code)" else effectiveRawRoute.airlineNameEn
             }
+            isRotorcraft -> null
             else -> prev.selectedAirlineDisplay
         }
 
@@ -627,7 +728,7 @@ internal object FlightSelectionAndRefreshReducer {
             isRouteConfirmedSchedule = reconciled.isConfirmedSchedule,
             isRouteLookupInProgress = false,
             selectedAirlineDisplay = airlineLabel,
-            selectedCallsignIata = rawRoute?.callsignIata ?: prev.selectedCallsignIata,
+            selectedCallsignIata = if (isRotorcraft) null else (effectiveRawRoute?.callsignIata ?: prev.selectedCallsignIata),
             facilityContext = reconciledFacility,
             currentMetar = alignedMetar,
             fullTrackHistory = partitionedTrack.allCleanPoints,

@@ -272,7 +272,7 @@ class EarthNightTileManager(context: Context) {
             conn.requestMethod = "GET"
             conn.connectTimeout = 6500
             conn.readTimeout = 6500
-            conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.0 (Android Space Radar)")
+            conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.1 (Android Space Radar)")
             val code = conn.responseCode
             val contentType = conn.contentType.orEmpty().lowercase(java.util.Locale.US)
             if (code in 200..299 && (contentType.isBlank() || contentType.startsWith("image/"))) {

@@ -824,4 +824,154 @@ class FlightPracticalPlanningTest {
         assertTrue(milHeli.isMilitaryOrGovFlag)
         assertEquals("軍用・官公庁ヘリ (回転翼機)", com.ren.worldflighttracker.data.AircraftCategoryCatalog.resolveHelicopterRoleLabel(milHeli, ja))
     }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun policeHelicopterPd50_ignoresCrowdsourcedPorterAirlinesRouteCollisionEvenWhenTypeArrivesViaRegistry() {
+        val kccb = com.ren.worldflighttracker.domain.model.AirportHub(
+            icao = "KCCB",
+            iata = "CCB",
+            nameEn = "Cable Airport (Upland)",
+            nameJa = "Cable Airport (Upland)",
+            countryCode = "US",
+            latitude = 34.1116,
+            longitude = -117.6880,
+            towerFreqMhz = "123.000",
+            approachFreqMhz = "119.100",
+            centerName = "SoCal Approach",
+            centerFreqMhz = "127.000",
+            liveAtcFeedId = "kccb",
+            tier = 1
+        )
+        val kwhp = com.ren.worldflighttracker.domain.model.AirportHub(
+            icao = "KWHP",
+            iata = "WHP",
+            nameEn = "Whiteman Airport (Los Angeles)",
+            nameJa = "Whiteman Airport (Los Angeles)",
+            countryCode = "US",
+            latitude = 34.2593,
+            longitude = -118.4130,
+            towerFreqMhz = "125.150",
+            approachFreqMhz = "124.600",
+            centerName = "SoCal Approach",
+            centerFreqMhz = "127.000",
+            liveAtcFeedId = "kwhp",
+            tier = 1
+        )
+
+        // PD50 (N50NT AS50 police patrol helicopter orbiting Azusa at 1,375 ft / 82 kt),
+        // initially arriving without aircraftType (OpenSky packet) before registry reveals AS50!
+        val pd50InitialUntyped = FlightState(
+            icao24 = "a63b10",
+            callsign = "PD50",
+            originCountry = "United States",
+            latitude = 34.1320,
+            longitude = -117.9080,
+            altitudeFeet = 1375,
+            groundSpeedKnots = 82,
+            headingDeg = 216f,
+            verticalRateFpm = 0,
+            onGround = false,
+            registration = "N50NT",
+            aircraftType = null
+        )
+
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            runTest(dispatcher) {
+                var routeCallsForKnownHeli = 0
+                val repo = object : FlightRepository {
+                    var currentFlights = listOf(pd50InitialUntyped)
+                    override suspend fun fetchWorldFlights(
+                        focusLat: Double,
+                        focusLon: Double,
+                        zoom: Float,
+                        selectedIcao24: String?
+                    ): Result<List<FlightState>> = Result.success(currentFlights)
+
+                    override suspend fun fetchFlightTrack(flight: FlightState): List<TrackPoint> = emptyList()
+
+                    override suspend fun fetchAirportMetar(icao: String): MetarWeather =
+                        MetarWeather(icao, 260, 8, 18, 1016, "METAR $icao 300600Z 26008KT 10SM CLR Q1016")
+
+                    override suspend fun fetchFlightRoute(callsign: String): com.ren.worldflighttracker.domain.model.FlightRouteInfo? {
+                        routeCallsForKnownHeli++
+                        // Simulate real ADSBdb IATA "PD" = Porter Airlines collision on police helicopter "PD50"!
+                        return com.ren.worldflighttracker.domain.model.FlightRouteInfo(
+                            callsign = "POE50",
+                            callsignIata = "PD50",
+                            airlineNameEn = "Porter Airlines",
+                            airlineIcao = "POE",
+                            airlineIata = "PD",
+                            origin = kccb,
+                            destination = kwhp,
+                            isConfirmedSchedule = true
+                        )
+                    }
+
+                    override suspend fun fetchAircraftRegistryProfile(
+                        flight: FlightState
+                    ): com.ren.worldflighttracker.domain.model.AircraftRegistryProfile =
+                        com.ren.worldflighttracker.domain.model.AircraftRegistryProfile(
+                            icao24 = "a63b10",
+                            registration = "N50NT",
+                            icaoType = "AS50",
+                            manufacturer = "Aerospatiale",
+                            modelName = "AS-350 Ecureuil",
+                            registeredOwner = "City of Pasadena / FAST Police",
+                            countryNameEn = "United States"
+                        )
+                }
+
+                val vm = FlightTrackerViewModel(repo, NoOpAtcAudioEngine(), FakeAlwaysOnlineMonitor())
+                vm.refreshFlights()
+                advanceUntilIdle()
+
+                // 1) Even when aircraftType starts null and arrives via registry after ADSBdb returned Porter Airlines,
+                //    applyRemoteFlightDetails MUST discard the bogus commercial route, destination, and Porter airline label!
+                vm.selectFlight("a63b10")
+                advanceUntilIdle()
+
+                val afterRegistry = vm.uiState.value
+                assertEquals("AS50", afterRegistry.selectedFlight?.aircraftType)
+                assertNull("Helicopter PD50 must NEVER keep bogus airline destination!", afterRegistry.destinationAirport)
+                assertFalse("Helicopter PD50 must NEVER be marked as a confirmed airline schedule!", afterRegistry.isRouteConfirmedSchedule)
+                assertEquals("ヘリ局地飛行（周辺気象良好）", afterRegistry.practicalBriefing?.badgeTextJa)
+                assertTrue(
+                    "Facility context must prefer a major tier>=3 LiveATC hub (e.g. KONT) rather than KCCB",
+                    (afterRegistry.facilityContext?.airport?.tier ?: 0) >= 3
+                )
+
+                // 2) When aircraftType="AS50" is already present on radar, fetchFlightRoute must not even be called!
+                vm.selectFlight(null)
+                repo.currentFlights = listOf(pd50InitialUntyped.copy(aircraftType = "AS50"))
+                vm.refreshFlights()
+                advanceUntilIdle()
+                val beforeKnownSelect = routeCallsForKnownHeli
+                vm.selectFlight("a63b10")
+                advanceUntilIdle()
+                assertEquals("Known AS50 helicopter must skip airline route DB HTTP lookup entirely", beforeKnownSelect, routeCallsForKnownHeli)
+                assertNull(vm.uiState.value.destinationAirport)
+                assertEquals("ヘリ局地飛行（周辺気象良好）", vm.uiState.value.practicalBriefing?.badgeTextJa)
+
+                // 3) Subsequent 5-second automatic radar refreshes MUST retain local facility METAR
+                //    ("ヘリ局地飛行（周辺気象良好）"), NEVER dropping to "気象情報なし"!
+                vm.refreshFlights(isManualTrigger = false)
+                advanceUntilIdle()
+                vm.refreshFlights(isManualTrigger = false)
+                advanceUntilIdle()
+                assertEquals(
+                    "5-second periodic radar refreshes must preserve local facility METAR for helicopters!",
+                    "ヘリ局地飛行（周辺気象良好）",
+                    vm.uiState.value.practicalBriefing?.badgeTextJa
+                )
+                assertTrue(
+                    vm.uiState.value.practicalBriefing?.diagnosticFactors.orEmpty().any { it.titleJa.contains("周辺空域") }
+                )
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 }

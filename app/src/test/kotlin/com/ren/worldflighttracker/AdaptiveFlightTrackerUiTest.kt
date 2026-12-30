@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isDialog
@@ -31,6 +32,7 @@ import androidx.window.layout.WindowLayoutInfo
 import com.ren.worldflighttracker.audio.NoOpAtcAudioEngine
 import com.ren.worldflighttracker.data.FakeAlwaysOnlineMonitor
 import com.ren.worldflighttracker.data.FlightRepository
+import com.ren.worldflighttracker.data.WorldAirportCatalog
 import com.ren.worldflighttracker.domain.model.FlightCollectionViewMode
 import com.ren.worldflighttracker.domain.model.FlightState
 import com.ren.worldflighttracker.domain.model.MetarWeather
@@ -193,6 +195,7 @@ class AdaptiveFlightTrackerUiTest {
             audioEngine = NoOpAtcAudioEngine(),
             networkMonitor = FakeAlwaysOnlineMonitor()
         )
+        vm.refreshFlights()
         vm.refreshFlights()
         return vm
     }
@@ -1132,6 +1135,119 @@ class AdaptiveFlightTrackerUiTest {
         composeRule.onNodeWithTag("real_atc_source_chip_liveatc").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("live_atc_in_pane_section").performScrollTo().assertIsDisplayed()
+        assertAllInteractiveTargetsAtLeast48Dp()
+    }
+
+    @Test
+    @Config(qualifiers = "w1440dp-h900dp")
+    fun activeRadioAirportAlignment_anchorsRunwayZoomTranscriptAirportLabelsAndHelicopterPilotBadgesToStreamingAirport() {
+        val klgb = WorldAirportCatalog.findByIcao("KLGB")!!
+        val vm = FlightTrackerViewModel(
+            repository = SeededTestRepository(),
+            audioEngine = NoOpAtcAudioEngine(),
+            networkMonitor = FakeAlwaysOnlineMonitor()
+        )
+        vm.refreshFlights()
+
+        composeRule.setContent {
+            WorldFlightTrackerApp(viewModel = vm, enableRealtimeMotion = false)
+        }
+        composeRule.waitForIdle()
+
+        // Start listening to Long Beach (KLGB) LiveATC and record KLGB transcripts,
+        // then select helicopter N826PD ("ab4910", AS50 near KSNA, different from KLGB)!
+        vm.openLiveAtcMiniPlayer(klgb, klgb.liveAtcUrl!!)
+        vm.recordLiveAtcTranscriptEntries(
+            listOf(
+                com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                    id = "klgb_ctrl_heli",
+                    timestampLabel = "15:05:47",
+                    speakerRole = com.ren.worldflighttracker.domain.model.AtcSpeakerRole.CONTROLLER,
+                    matchedCallsign = "N826PD",
+                    matchedIcao24 = "ab4910",
+                    englishText = "N826PD Long Beach Tower, departure from the ramp will be at your own risk, runway 30 approved.",
+                    translatedText = "N826PD、ロングビーチタワー、滑走路30を許可します。",
+                    channelTitle = "KLGB Tower #1",
+                    airportIcao = "KLGB",
+                    isHelicopterPilot = true
+                ),
+                com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                    id = "klgb_pilot_heli_reply",
+                    timestampLabel = "15:05:49",
+                    speakerRole = com.ren.worldflighttracker.domain.model.AtcSpeakerRole.PILOT,
+                    matchedCallsign = null,
+                    matchedIcao24 = null,
+                    englishText = "Wilco, departing ramp runway 30.",
+                    translatedText = "了解、ランプから離陸します。",
+                    channelTitle = "KLGB Tower #1",
+                    airportIcao = "KLGB"
+                ),
+                com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                    id = "klgb_pilot_unknown_hail",
+                    timestampLabel = "15:05:50",
+                    speakerRole = com.ren.worldflighttracker.domain.model.AtcSpeakerRole.PILOT,
+                    matchedCallsign = null,
+                    matchedIcao24 = null,
+                    englishText = "Tower, shift 21.",
+                    translatedText = "タワー、シフト21です。",
+                    channelTitle = "KLGB Tower #1",
+                    airportIcao = "KLGB"
+                )
+            )
+        )
+        vm.selectFlight("ab4910")
+        composeRule.waitForIdle()
+
+        // 1) Primary REAL LIVE ATC header & Runway Zoom button MUST anchor to active radio KLGB (Long Beach), NOT KSNA!
+        composeRule.onNodeWithTag("live_atc_primary_airport_header")
+            .performScrollTo()
+            .assertTextContains("KLGB", substring = true)
+        composeRule.onNodeWithTag("zoom_airport_runways_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(klgb.latitude, vm.uiState.value.viewport.centerLat, 0.02)
+        assertEquals(klgb.longitude, vm.uiState.value.viewport.centerLon, 0.02)
+
+        // 2) AI Transcription header & cards show KLGB airport name, and distinguish パイロット (ヘリコプター) vs パイロット (航空機)!
+        composeRule.onNodeWithTag("ai_transcription_target_airport_label")
+            .performScrollTo()
+            .assertTextContains("KLGB", substring = true)
+        composeRule.onNodeWithText("15:05:49 · パイロット (ヘリコプター)", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("15:05:50 · パイロット (航空機)", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        assertTrue(
+            "Each transcript card should display the radio airport location label",
+            composeRule.onAllNodesWithText("📍", substring = true).fetchSemanticsNodes().isNotEmpty()
+        )
+
+        // 3) Even on an unlisted small airfield without runway threshold entries (e.g. Cable Airport KCCB),
+        //    the '空港を地図で表示' (Show Airport) map-focus button MUST still appear (>= 48dp) and pan to KCCB!
+        val kccbUnlisted = com.ren.worldflighttracker.domain.model.AirportHub(
+            icao = "KCCB",
+            iata = "CCB",
+            nameEn = "Cable Airport (Upland)",
+            nameJa = "Cable Airport (Upland)",
+            countryCode = "US",
+            latitude = 34.1116,
+            longitude = -117.6880,
+            towerFreqMhz = "123.000",
+            approachFreqMhz = "119.100",
+            centerName = "SoCal Approach",
+            centerFreqMhz = "127.000",
+            liveAtcFeedId = "kccb",
+            tier = 1
+        )
+        assertTrue(WorldAirportCatalog.runwaysForAirport("KCCB").isEmpty())
+        vm.openLiveAtcMiniPlayer(kccbUnlisted, kccbUnlisted.liveAtcUrl!!)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("空港を地図で表示", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("zoom_airport_runways_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(34.1116, vm.uiState.value.viewport.centerLat, 0.02)
+        assertEquals(-117.6880, vm.uiState.value.viewport.centerLon, 0.02)
         assertAllInteractiveTargetsAtLeast48Dp()
     }
 }

@@ -544,6 +544,7 @@ fun WorldFlightTrackerApp(
                         viewModel.selectTab(NavTab.RADAR)
                     }
                 },
+                highlightedRunwayAirportIcao = highlightedRwyAirportIcao,
                 highlightedRunwayIdents = highlightedRwyIdents,
                 onFocusAirportRunways = { viewModel.focusAirportRunwaysOnMap(it) },
                 onFocusOnRadar = { viewModel.focusSelectedFlightOnMap() },

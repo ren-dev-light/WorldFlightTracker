@@ -950,4 +950,333 @@ class AtcPhraseologyAndDspTest {
         assertEquals(2, com.ren.worldflighttracker.ui.FlightTrackerAiStreamCoordinator.MAX_QUEUED_CLIPS)
         assertEquals(8000 * 5, com.ren.worldflighttracker.ui.FlightTrackerAiStreamCoordinator.MAX_COALESCED_SAMPLES_8K)
     }
+
+    @Test
+    fun klaxRealWorldEdgeCases_prefersKlaxOverKhhrMatchesBeyond24PlanesSeparatesQantas12From369AndChainsEva622() {
+        val klax = com.ren.worldflighttracker.data.WorldAirportCatalog.findByIcao("KLAX")!!
+        val khhr = com.ren.worldflighttracker.data.WorldAirportCatalog.findByIcao("KHHR")!!
+        val kbur = com.ren.worldflighttracker.data.WorldAirportCatalog.findByIcao("KBUR")!!
+
+        // 1) CPA880 at 1,000 ft over Inglewood (33.956°N, -118.342°W): 2.2 NM north of KHHR, ~3.4 NM east of KLAX,
+        //    aligned on KLAX RWY 24R/25L final approach -> MUST infer & select KLAX immediately (never KHHR!)
+        val cpa880Final = FlightState(
+            icao24 = "780a11",
+            callsign = "CPA880",
+            originCountry = "Hong Kong",
+            latitude = 33.9560,
+            longitude = -118.3420,
+            altitudeFeet = 1000,
+            groundSpeedKnots = 149,
+            headingDeg = 261f,
+            verticalRateFpm = -720,
+            onGround = false
+        )
+        val inferredDest = com.ren.worldflighttracker.data.WorldAirportCatalog.inferDestinationAirport(cpa880Final)
+        assertEquals("CPA880 aligned with KLAX final over Inglewood must infer KLAX", "KLAX", inferredDest?.icao)
+        val cpaFacility = AtcPhraseologyEngine.resolveFacilityContext(
+            flight = cpa880Final,
+            destinationAirport = inferredDest
+        )
+        assertEquals("Low-altitude KLAX arrival must bind to KLAX Tower, never neighboring KHHR!", "KLAX", cpaFacility.airport.icao)
+
+        // Meanwhile, a GA aircraft genuinely inside KHHR's pattern (1.1 NM east of KHHR at 700 ft) STILL gets KHHR,
+        // a KBUR->KLAX departure climbing out 3 NM from KBUR stays on KBUR, and an off-airport downtown LA helicopter
+        // landed 9.5 NM from KHHR binds to a tier>=3 major LiveATC hub!
+        val cessnaAtKhhr = FlightState(
+            icao24 = "a00111",
+            callsign = "N172SP",
+            originCountry = "United States",
+            latitude = 33.9235,
+            longitude = -118.3130,
+            altitudeFeet = 700,
+            groundSpeedKnots = 78,
+            headingDeg = 263f,
+            verticalRateFpm = -450,
+            onGround = false
+        )
+        assertEquals("KHHR", AtcPhraseologyEngine.resolveFacilityContext(cessnaAtKhhr, destinationAirport = khhr).airport.icao)
+
+        val shortHopDeparture = FlightState(
+            icao24 = "a00222",
+            callsign = "SKW3311",
+            originCountry = "United States",
+            latitude = kbur.latitude - 0.03,
+            longitude = kbur.longitude,
+            altitudeFeet = 1900,
+            groundSpeedKnots = 175,
+            headingDeg = 190f,
+            verticalRateFpm = 1450,
+            onGround = false
+        )
+        assertEquals(
+            "Short-hop flight climbing out 1.8 NM from KBUR bound for KLAX must stay on KBUR Departure",
+            "KBUR",
+            AtcPhraseologyEngine.resolveFacilityContext(
+                flight = shortHopDeparture,
+                destinationAirport = klax,
+                originAirport = kbur
+            ).airport.icao
+        )
+
+        val downtownHeliportLanded = FlightState(
+            icao24 = "a5c91a",
+            callsign = "N472LA",
+            originCountry = "United States",
+            latitude = 34.0558,
+            longitude = -118.2370,
+            altitudeFeet = 0,
+            groundSpeedKnots = 4,
+            headingDeg = 180f,
+            verticalRateFpm = 0,
+            onGround = true
+        )
+        assertTrue(
+            "Helicopter at Downtown LA heliport (9.5 NM from KHHR) must prefer tier>=3 major LiveATC hub",
+            AtcPhraseologyEngine.resolveFacilityContext(downtownHeliportLanded).airport.tier >= 3
+        )
+
+        // 2) Mega-hub >24-aircraft radar matching: 32 gate/surface aircraft + QFA12 on taxiway + AFR019 + UAL229 11 NM out (#35)
+        val surfaceTraffic = (1..32).map { idx ->
+            FlightState(
+                icao24 = String.format("a10%03d", idx),
+                callsign = "SWA${1000 + idx}",
+                originCountry = "United States",
+                latitude = klax.latitude + (idx * 0.0002),
+                longitude = klax.longitude + (idx * 0.0002),
+                altitudeFeet = 0,
+                groundSpeedKnots = 8,
+                headingDeg = 90f,
+                verticalRateFpm = 0,
+                onGround = true
+            )
+        }
+        val qfa12Ground = FlightState(
+            icao24 = "7c4ef2",
+            callsign = "QFA12",
+            originCountry = "Australia",
+            latitude = 33.9365,
+            longitude = -118.4090,
+            altitudeFeet = 0,
+            groundSpeedKnots = 11,
+            headingDeg = 250f,
+            verticalRateFpm = 0,
+            onGround = true
+        )
+        val afr019Ground = FlightState(
+            icao24 = "394a13",
+            callsign = "AFR019",
+            originCountry = "France",
+            latitude = 33.9430,
+            longitude = -118.4110,
+            altitudeFeet = 0,
+            groundSpeedKnots = 5,
+            headingDeg = 90f,
+            verticalRateFpm = 0,
+            onGround = true
+        )
+        val ual229OuterFinal = FlightState(
+            icao24 = "a20229",
+            callsign = "UAL229",
+            originCountry = "United States",
+            latitude = 33.9550,
+            longitude = -118.1800,
+            altitudeFeet = 3400,
+            groundSpeedKnots = 170,
+            headingDeg = 262f,
+            verticalRateFpm = -800,
+            onGround = false
+        )
+        val allKlaxCandidates = com.ren.worldflighttracker.data.AtcCallsignMatcher.buildNearbyCallsignCandidates(
+            airport = klax,
+            allFlights = surfaceTraffic + listOf(qfa12Ground, afr019Ground, ual229OuterFinal)
+        )
+        assertEquals("Full radar matching pool must include all 35 aircraft (no 24-aircraft cap!)", 35, allKlaxCandidates.size)
+
+        val transcriber = com.ren.worldflighttracker.data.LiveAtcAiTranscriber()
+        val parsedBatch = transcriber.parseStructuredTransmissionsJson(
+            rawJson = """
+                {"transmissions":[
+                  {"role":"CONTROLLER","callsign":"","english":"United 229, LAX tower, runway 25 left, cleared to land, number 3.","translation":"ユナイテッド229便、滑走路25L着陸許可、3番目。"},
+                  {"role":"PILOT","callsign":"","english":"Air France nineteen, holding short.","translation":"エールフランス19便、手前で待機。"},
+                  {"role":"CONTROLLER","callsign":"","english":"United 1770.","translation":"ユナイテッド1770便。"},
+                  {"role":"CONTROLLER","callsign":"","english":"Turn left onto Delta 5, hold short.","translation":"誘導路Delta 5へ左折し待機。"},
+                  {"role":"CONTROLLER","callsign":"QFA12","english":"Clear to land 25 left, Qantas 12, 369 heavy.","translation":"カンタス369ヘビー、滑走路25Lへの着陸を許可します。"}
+                ]}
+            """.trimIndent(),
+            targetLanguage = com.ren.worldflighttracker.domain.model.AiTargetLanguage.JA,
+            channelTitle = "KLAX Tower (South) #1",
+            candidates = allKlaxCandidates,
+            airportIcao = "KLAX"
+        )
+        assertEquals(5, parsedBatch.size)
+        // UAL229 (ranked past #24!) matches live radar target a20229
+        assertEquals("UAL229", parsedBatch[0].matchedCallsign)
+        assertEquals("a20229", parsedBatch[0].matchedIcao24)
+        // "Air France nineteen" matches leading-zero transponder AFR019
+        assertEquals("AFR019", parsedBatch[1].matchedCallsign)
+        assertEquals("394a13", parsedBatch[1].matchedIcao24)
+        // UAL1770 (not yet on ADS-B) still gets display badge "UAL1770" without fake icao24
+        assertEquals("UAL1770", parsedBatch[2].matchedCallsign)
+        assertEquals(null, parsedBatch[2].matchedIcao24)
+        // Taxiway "Delta 5" must NOT become fake Delta Air Lines flight "DAL5"
+        assertEquals(null, parsedBatch[3].matchedCallsign)
+        // Ground-taxiing QFA12 must NOT hijack airborne landing clearance for Qantas 369 heavy!
+        assertEquals("QFA369", parsedBatch[4].matchedCallsign)
+        assertEquals(null, parsedBatch[4].matchedIcao24)
+
+        // 3) 3-turn (2-hop) EVA622 ground-taxi thread chaining + "Asiana" spoken-airline conflict rejection
+        val evaLogNewestFirst = listOf(
+            com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                id = "cca_5",
+                timestampLabel = "14:11:20",
+                speakerRole = AtcSpeakerRole.CONTROLLER,
+                matchedCallsign = "CCA770",
+                matchedIcao24 = "780770",
+                englishText = "Air China 770 heavy contact SoCal departure.",
+                translatedText = "エアチャイナ770ヘビー、SoCalディパーチャーにコンタクト。",
+                channelTitle = "KLAX Tower (South)",
+                airportIcao = "KLAX"
+            ),
+            com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                id = "eva_4_hop2",
+                timestampLabel = "14:11:16",
+                speakerRole = AtcSpeakerRole.CONTROLLER,
+                matchedCallsign = null,
+                matchedIcao24 = null,
+                englishText = "Left turn alpha five, uh, runway six two.",
+                translatedText = "アルファ5へ左旋回してください。",
+                channelTitle = "KLAX Tower (South)",
+                airportIcao = "KLAX"
+            ),
+            com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                id = "eva_3_hop1",
+                timestampLabel = "14:11:12",
+                speakerRole = AtcSpeakerRole.PILOT,
+                matchedCallsign = null,
+                matchedIcao24 = null,
+                englishText = "Taxi to the park area alpha.",
+                translatedText = "アルファ駐機場へタキシングします。",
+                channelTitle = "KLAX Tower (South)",
+                airportIcao = "KLAX"
+            ),
+            com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                id = "eva_2_root",
+                timestampLabel = "14:11:09",
+                speakerRole = AtcSpeakerRole.CONTROLLER,
+                matchedCallsign = "EVA622",
+                matchedIcao24 = "899062",
+                englishText = "EVA 622 heavy, taxi to route, left turn onto Alpha, then taxi.",
+                translatedText = "EVA622ヘビー、アルファへ左折してタクシーしてください。",
+                channelTitle = "KLAX Tower (South)",
+                airportIcao = "KLAX"
+            ),
+            com.ren.worldflighttracker.domain.model.LiveAtcTranscriptEntry(
+                id = "aar_1",
+                timestampLabel = "14:11:05",
+                speakerRole = AtcSpeakerRole.PILOT,
+                matchedCallsign = null,
+                matchedIcao24 = null,
+                englishText = "Asiana, holding short runway 25 left.",
+                translatedText = "アシアナ航空、滑走路25L手前で待機中。",
+                channelTitle = "KLAX Tower (South)",
+                airportIcao = "KLAX"
+            )
+        )
+
+        // Clicking root EVA622 (14:11:09) OR 2nd-hop follow-up (14:11:16) extracts the exact 3-card EVA622 thread,
+        // while rejecting 4s-prior opposite-role "Asiana..." and subsequent "CCA770"!
+        val filterFromRoot = com.ren.worldflighttracker.data.LiveAtcConversationThreader.buildFilterForClickedEntry(
+            clicked = evaLogNewestFirst[3],
+            allEntriesNewestFirst = evaLogNewestFirst
+        )
+        val threadFromRoot = com.ren.worldflighttracker.data.LiveAtcConversationThreader.filterConversation(evaLogNewestFirst, filterFromRoot)
+        assertEquals(setOf("eva_2_root", "eva_3_hop1", "eva_4_hop2"), threadFromRoot.entries.map { it.id }.toSet())
+
+        val filterFromHop2 = com.ren.worldflighttracker.data.LiveAtcConversationThreader.buildFilterForClickedEntry(
+            clicked = evaLogNewestFirst[1],
+            allEntriesNewestFirst = evaLogNewestFirst
+        )
+        assertEquals("EVA622", filterFromHop2.targetCallsign)
+        val threadFromHop2 = com.ren.worldflighttracker.data.LiveAtcConversationThreader.filterConversation(evaLogNewestFirst, filterFromHop2)
+        assertEquals(setOf("eva_2_root", "eva_3_hop1", "eva_4_hop2"), threadFromHop2.entries.map { it.id }.toSet())
+
+        // 4) Bare "cross 25" (L/R omitted) intentionally matches both 25L and 25R due to 20-35s LiveATC audio stream latency
+        val bare25 = com.ren.worldflighttracker.data.WorldAirportCatalog.extractMentionedRunwayIdents(
+            listOf("I'll tell you that, cross 25", "了解しました、滑走路25を横断してください。")
+        )
+        assertTrue("25" in bare25)
+        assertTrue(com.ren.worldflighttracker.data.WorldAirportCatalog.matchesHighlightedRunway("25L", bare25))
+        assertTrue(com.ren.worldflighttracker.data.WorldAirportCatalog.matchesHighlightedRunway("25R", bare25))
+
+        // 5) Rotorcraft vs Fixed-Wing Pilot labels:
+        //    - Live ADS-B helicopter (N213PF AS50) -> Pilot (Helicopter) / パイロット (ヘリコプター)
+        //    - Tactical rotorcraft callsigns ("Tower, Sheriff 21.", "Copter 2, air taxi") -> isHelicopterPilot = true
+        //    - Ambiguous misheard text ("Tower, shift 21.") & scheduled airlines ("United 229") -> isHelicopterPilot = false
+        val klgb = com.ren.worldflighttracker.data.WorldAirportCatalog.findByIcao("KLGB")!!
+        val n213pfHeli = FlightState(
+            icao24 = "a1c512",
+            callsign = "N213PF",
+            originCountry = "United States",
+            latitude = klgb.latitude + 0.01,
+            longitude = klgb.longitude - 0.01,
+            altitudeFeet = 650,
+            groundSpeedKnots = 62,
+            headingDeg = 135f,
+            verticalRateFpm = 0,
+            onGround = false,
+            aircraftType = "AS50"
+        )
+        val klgbCandidates = com.ren.worldflighttracker.data.AtcCallsignMatcher.buildNearbyCallsignCandidates(
+            airport = klgb,
+            allFlights = listOf(n213pfHeli)
+        )
+        val klgbPrompt = com.ren.worldflighttracker.data.AtcCallsignMatcher.buildRadarContextPrompt(
+            airport = klgb,
+            channelTitle = "KLGB Tower #1",
+            candidates = klgbCandidates
+        )
+        assertTrue("Radar prompt must tag ADS-B rotorcraft with [HELICOPTER]", klgbPrompt.contains("[HELICOPTER]"))
+
+        val heliParsed = transcriber.parseStructuredTransmissionsJson(
+            rawJson = """
+                {"transmissions":[
+                  {"role":"CONTROLLER","callsign":"N213PF","english":"N213PF Long Beach Tower, departure from the ramp will be at your own risk, runway 30 approved.","translation":"N213PF、ランプからの出発は自己責任で、滑走路30を許可。"},
+                  {"role":"PILOT","callsign":"","english":"Wilco, departing ramp runway 30.","translation":"了解、ランプから滑走路30方向へ離陸します。"},
+                  {"role":"PILOT","callsign":"","english":"Tower, Sheriff 21.","translation":"タワー、シェリフ21です。"},
+                  {"role":"PILOT","callsign":"","english":"Tower, shift 21.","translation":"タワー、シフト21です。"},
+                  {"role":"PILOT","callsign":"","english":"United 229, cleared to land.","translation":"ユナイテッド229便、着陸許可了解。"}
+                ]}
+            """.trimIndent(),
+            targetLanguage = com.ren.worldflighttracker.domain.model.AiTargetLanguage.JA,
+            channelTitle = "KLGB Tower #1",
+            candidates = klgbCandidates,
+            airportIcao = "KLGB"
+        )
+        assertEquals(5, heliParsed.size)
+        assertTrue("ADS-B helicopter N213PF must mark isHelicopterPilot=true", heliParsed[0].isHelicopterPilot)
+        assertTrue("Immediate unbadged readback to N213PF ramp clearance must inherit isHelicopterPilot=true", heliParsed[1].isHelicopterPilot)
+        assertTrue("Tactical 'Sheriff 21' hail must mark isHelicopterPilot=true", heliParsed[2].isHelicopterPilot)
+        assertFalse("Ambiguous 'Tower, shift 21.' must stay generic aircraft (false)", heliParsed[3].isHelicopterPilot)
+        assertFalse("Commercial airliner 'United 229' must stay fixed-wing (false)", heliParsed[4].isHelicopterPilot)
+
+        assertEquals(
+            "パイロット (ヘリコプター)",
+            AtcSpeakerRole.PILOT.badgeLabel(com.ren.worldflighttracker.domain.model.UiLanguage.JA, isHelicopter = true)
+        )
+        assertEquals(
+            "Pilot (Helicopter)",
+            AtcSpeakerRole.PILOT.badgeLabel(com.ren.worldflighttracker.domain.model.UiLanguage.EN, isHelicopter = true)
+        )
+        assertEquals(
+            "パイロット (航空機)",
+            AtcSpeakerRole.PILOT.badgeLabel(com.ren.worldflighttracker.domain.model.UiLanguage.JA, isHelicopter = false)
+        )
+
+        val simHeliDialogue = AtcPhraseologyEngine.generateDialogue(
+            selectedFlight = n213pfHeli,
+            facility = AtcPhraseologyEngine.resolveFacilityContext(n213pfHeli),
+            metar = null
+        )
+        assertTrue(simHeliDialogue.any { it.speakerRole == AtcSpeakerRole.PILOT && it.isHelicopterPilot })
+    }
 }

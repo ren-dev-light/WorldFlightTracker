@@ -166,7 +166,7 @@ class LiveAdsbFlightRepository(
             conn.requestMethod = "GET"
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
-            conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.0 (Android Space Radar)")
+            conn.setRequestProperty("User-Agent", "WorldFlightTracker/1.0.1 (Android Space Radar)")
             conn.setRequestProperty("Accept", "application/json")
             val code = conn.responseCode
             if (code in 200..299) {

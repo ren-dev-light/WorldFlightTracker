@@ -475,8 +475,8 @@ object FlightEtaAndDelayAnalyzer {
                         1 -> DiagnosticFactorTone.CAUTION
                         else -> DiagnosticFactorTone.POSITIVE
                     },
-                    titleJa = if (isHeliLocal && destinationAirport == null) "周辺空域 (${m.icao}) の気象" else "到着空港 (${m.icao}) の気象",
-                    titleEn = if (isHeliLocal && destinationAirport == null) "Local Area Weather (${m.icao})" else "Destination Weather (${m.icao})",
+                    titleJa = if (destinationAirport == null) "周辺空域 (${m.icao}) の気象" else "到着空港 (${m.icao}) の気象",
+                    titleEn = if (destinationAirport == null) "Local Area Weather (${m.icao})" else "Destination Weather (${m.icao})",
                     detailJa = assess.summaryJa,
                     detailEn = assess.summaryEn
                 )
