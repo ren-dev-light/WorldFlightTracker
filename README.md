@@ -1,5 +1,6 @@
 # WorldFlightTracker
 
+[![CI](https://github.com/ren-dev-light/WorldFlightTracker/actions/workflows/ci.yml/badge.svg)](https://github.com/ren-dev-light/WorldFlightTracker/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/Release-v1.0.1-2ea44f.svg)](https://github.com/ren-dev-light/WorldFlightTracker/releases)
 [![Platform](https://img.shields.io/badge/Platform-Android_8.0%2B_%C2%B7_Googlebook-3DDC84.svg)](https://github.com/ren-dev-light/WorldFlightTracker/releases)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
