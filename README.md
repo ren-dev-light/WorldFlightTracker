@@ -1,14 +1,24 @@
 # WorldFlightTracker
 
-🌐 **Languages**: **English** | **[日本語 (README.ja.md)](README.ja.md)**
+[![Release](https://img.shields.io/badge/Release-v1.0.1-2ea44f.svg)](https://github.com/ren-dev-light/WorldFlightTracker/releases)
+[![Platform](https://img.shields.io/badge/Platform-Android_8.0%2B_%C2%B7_Googlebook-3DDC84.svg)](https://github.com/ren-dev-light/WorldFlightTracker/releases)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
-**Real-Time Global ADS-B Flight & Rotorcraft Radar, GPS Runway Visualizer, Practical Travel Intelligence, and Dual-Mode LiveATC + AI Radio Transcription Console for Android (Phones, Foldables, Tablets & Android Laptops)**
+🌐 **Languages**: **English** | **[日本語 (README.ja.md)](./README.ja.md)**
+
+**Real-Time Global ADS-B Flight & Rotorcraft Radar, GPS Runway Visualizer, Practical Travel Intelligence, and Dual-Mode LiveATC + AI Radio Transcription Console for Googlebook & Android (8.0+)**
 
 ![Global Real-Time Day/Night & Satellite Night Lights Radar](docs/screenshots/01-global-day-night-radar.jpg)
 
-`WorldFlightTracker` is a native Kotlin + Jetpack Compose Android application that combines global 25 FPS ADS-B aircraft tracking, astronomical day/night + NOAA-21 VIIRS night-light satellite imagery, zoomed-in airport runway visualization (`Z11..Z18`), in-pane `LiveATC.net` radio streaming with real-time BYOK AI transcription/translation, and practical flight schedule, gate, weather, and terminal walking intelligence — with zero required subscription fees.
+`WorldFlightTracker` is a native Kotlin + Jetpack Compose Android application that combines global 25 FPS ADS-B aircraft tracking, astronomical day/night + NOAA-21 VIIRS night-light satellite imagery, zoomed-in airport runway visualization (`Z11..Z18`), in-pane `LiveATC.net` radio streaming with real-time BYOK AI transcription/translation, and practical flight schedule, gate, weather, and terminal walking intelligence, with zero required subscription fees.
 
 📖 **Engineering & Design Notes**: [Building WorldFlightTracker: Synchronizing LiveATC Radio, AI Transcription, and Unfiltered ADS-B on Googlebook](https://fieldandlore.com/worldflighttracker-adsb-liveatc-googlebook/) (*Field & Lore*)
+
+---
+
+## Installation
+
+Pre-built signed APKs are published on [**GitHub Releases**](https://github.com/ren-dev-light/WorldFlightTracker/releases). Scroll to the **`Assets`** section of the latest release, download the `.apk` file (`Android 8.0+`), and open it on your device to install (no build tools required).
 
 ---
 
@@ -87,12 +97,12 @@ Tap the top-left map style chip (`Real-Time Day/Night + Night Lights` by default
 - **Physical Runway-Centerline Destination & Origin Reconciliation**: Overrides stale crowd-sourced route entries when an aircraft's real GPS departure point or 3-degree final-approach runway centerline alignment proves a different origin or landing airport (for example, distinguishing Ontario `KONT` final approach from nearby San Bernardino `KSBD`, or preventing downtown rooftop helipads from claiming nearby municipal airports).
 
 ### 2. Dual-Mode ATC Radio Console (`REAL LIVE ATC` + `SIMULATED ATC`)
-- **Mode A — In-Pane `REAL LIVE ATC` (`LiveATC.net` & Optional Local SDR)**:
+- **Mode A: In-Pane `REAL LIVE ATC` (`LiveATC.net` & Optional Local SDR)**:
   - Automatically identifies the nearest ATC facility and recommends the active sector communicating with the selected aircraft (`Ground`, `Tower`, `Approach`, or `Center`).
-  - Streams audio directly inside the right console pane with native **Play / Pause / Disconnect** controls and **1-tap channel switcher chips** — never covering the radar map.
+  - Streams audio directly inside the right console pane with native **Play / Pause / Disconnect** controls and **1-tap channel switcher chips**, without covering the radar map.
   - **Experimental Local SDR Integration**: Home radio hobbyists running a Raspberry Pi or PC with RTL-SDR (`readsb` / `dump1090` `aircraft.json` and/or `RTLSDR-Airband` Icecast audio over Wi-Fi/LAN or Tailscale) can link their local URLs in Settings to merge zero-latency local ADS-B traffic onto the map and stream their own home-antenna VHF audio directly through the in-pane player, AI transcriber, and runway highlighter (mutually exclusive with `LiveATC.net` and `Simulated ATC` so two audio feeds never overlap).
   - Tip: Click **`Hide Official Player` / `Show Official Player`** to collapse or inspect the embedded stream status frame.
-- **Mode B — Worldwide `SIMULATED ATC` (Offline VHF Synthesizer)**:
+- **Mode B: Worldwide `SIMULATED ATC` (Offline VHF Synthesizer)**:
   - Generates realistic multi-turn ICAO Controller-Pilot dialogue from the selected aircraft's live altitude, speed, heading, climb/descent rate, nearby traffic, and live NOAA METAR wind/QNH.
   - Processes synthesized speech through a real-time **`320 – 2,850 Hz` biquad VHF band-pass filter**, AM soft-clipping, background carrier hiss, and PTT squelch clicks.
   - Works everywhere on Earth, including countries where third-party internet streaming of live aviation radio is restricted by law (such as Japan's Radio Act Article 59 or the UK Wireless Telegraphy Act, where clear bilingual legal explanations are shown).
@@ -111,7 +121,7 @@ Tap the top-left map style chip (`Real-Time Day/Night + Night Lights` by default
   - Curated **Terminal, Gate Walk & Transfer Guides** for major international hubs (security-to-far-gate max walking minutes, inter-terminal airside walkways/trains, and domestic-international transfer notes) plus tier-based estimates for 5,700+ global airports.
   - 1-tap **`Official Schedule (Side-Sheet)`** launcher opening live gate/timetable status in an in-app split Custom Tab alongside the radar.
 - **Optional Free AirLabs BYOK Upgrade (`airlabs.co`, 1,000 requests/month free)**:
-  - Unlocks exact scheduled vs. estimated departure/arrival times, verified delay minutes, departure/arrival **Terminal & Gate numbers**, baggage belt info, assigned tail-number turnaround checks, and **1-month-ahead recurring flight timetables** (automatically cached for 10 minutes and skipped for helicopters/GA aircraft to conserve free quota).
+  - Adds exact scheduled vs. estimated departure/arrival times, verified delay minutes, departure/arrival **Terminal & Gate numbers**, baggage belt info, assigned tail-number turnaround checks, and **1-month-ahead recurring flight timetables** (automatically cached for 10 minutes and skipped for helicopters/GA aircraft to conserve free quota).
 
 ### 5. Helicopter, Public-Safety & General Aviation Identification
 - Automatically queries zero-key public Mode-S aircraft registries (`ADSBdb` + `HexDB`, guarded against stale reused registrations) and live `dbFlags` to display:
@@ -234,7 +244,9 @@ com.ren.worldflighttracker
 
 ---
 
-## Build & Verification
+## Building from Source
+
+*(For developers building or modifying the source code locally)*
 
 Requirements: **JDK 21** and **Android SDK 36** (`minSdk = 26`).
 

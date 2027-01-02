@@ -1,14 +1,24 @@
 # WorldFlightTracker
 
-🌐 **表示言語 / Languages**: **[English (README.md)](README.md)** | **日本語**
+[![Release](https://img.shields.io/badge/Release-v1.0.1-2ea44f.svg)](https://github.com/ren-dev-light/WorldFlightTracker/releases)
+[![Platform](https://img.shields.io/badge/Platform-Android_8.0%2B_%C2%B7_Googlebook-3DDC84.svg)](https://github.com/ren-dev-light/WorldFlightTracker/releases)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
-**リアルタイム世界フライト＆ヘリコプターレーダー・空港滑走路ビジュアライザー・実用トラベル運航診断・LiveATC実物無線＋AIリアルタイム文字起こし＆翻訳コンソール（Androidスマートフォン / 折りたたみ端末 / タブレット / Android Laptop 対応）**
+🌐 **表示言語 / Languages**: **[English (README.md)](./README.md)** | **日本語**
+
+**リアルタイム世界フライト＆ヘリコプターレーダー・空港滑走路ビジュアライザー・実用トラベル運航診断・LiveATC実物無線＋AIリアルタイム文字起こし＆翻訳コンソール（Googlebook / Android 8.0+ 対応）**
 
 ![地球全域のリアルタイム昼夜境界線＋最新衛星夜景レーダー](docs/screenshots/01-global-day-night-radar.jpg)
 
 `WorldFlightTracker` は、世界中の航空機・ヘリコプター（最大10,000機同時表示）の25fps滑らか追跡、太陽のリアルタイム昼夜境界線＋NOAA-21衛星夜景マップ、空港拡大時の滑走路＆番号表示（`Z11〜Z18`）、アプリ内 `LiveATC.net` 実物航空無線プレーヤー、AIリアルタイム文字起こし＆日本語翻訳、さらに到着予想時刻（ETA）・気象遅延診断・空港ターミナル徒歩ガイドまでを1画面に統合したネイティブ Android アプリ（Kotlin + Jetpack Compose）です。月額課金なし・APIキー未設定のままでも主要機能がすべて無料で動作します。
 
 📖 **設計・技術解説記事（英語）**: [Building WorldFlightTracker: Synchronizing LiveATC Radio, AI Transcription, and Unfiltered ADS-B on Googlebook](https://fieldandlore.com/worldflighttracker-adsb-liveatc-googlebook/) (*Field & Lore*)
+
+---
+
+## インストール方法
+
+ビルド・署名済みの APK は [**GitHub Releases**](https://github.com/ren-dev-light/WorldFlightTracker/releases) で配布しています。最新リリース下部の **`Assets`** 欄から `.apk` ファイル（`Android 8.0` 以降対応）をダウンロードして端末上で開くだけでインストールできます（開発ツールやビルド作業は不要です）。
 
 ---
 
@@ -149,7 +159,9 @@ APIキーを設定しなくてもフライト追跡・LiveATC再生・再現ATC�
 
 ---
 
-## ビルド＆自動テスト実行方法
+## ソースコードからのビルドと自動テスト
+
+*(ソースコードを自分でビルド・改変する開発者向けの手順です)*
 
 必要環境: **JDK 21** および **Android SDK 36** (`minSdk = 26`)
 
