@@ -102,6 +102,10 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       isReturnDefaultValues = true
+      all {
+        // Use standard JDK TLS/crypto providers in unit tests across x86_64 CI and arm64 workstations
+        it.systemProperty("robolectric.conscryptMode", "OFF")
+      }
     }
   }
 
@@ -153,7 +157,6 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
-  testImplementation(libs.conscrypt.openjdk.uber)
   testImplementation(libs.androidx.test.core)
   testImplementation(libs.androidx.test.ext.junit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
